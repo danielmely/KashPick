@@ -80,7 +80,7 @@
   <div id="selInfo" style="margin-bottom:8px"></div>
   <div class="dim">Amount (paper money)</div>
   <div class="amt"><button id="minus" aria-label="Less">&minus;</button><input id="amt" type="number" inputmode="decimal" min="1" step="1"><button id="plus" aria-label="More">+</button></div>
-  <div class="chips"><button class="chip" data-v="5">$5</button><button class="chip" data-v="10">$10</button><button class="chip" data-v="25">$25</button><button class="chip" data-v="50">$50</button></div>
+  <div class="chips" id="amtChips"><button class="chip" data-v="5">$5</button><button class="chip" data-v="10">$10</button><button class="chip" data-v="25">$25</button><button class="chip" data-v="50">$50</button></div>
   <div class="dim" id="preview"></div>
   <button class="take" id="takeBtn">Take Trade</button>
   <button class="take real" id="realBtn" hidden style="margin-top:10px">Place real order</button>
@@ -424,7 +424,7 @@ function setAmt(v) { $('amt').value = Math.max(1, Math.round(v * 100) / 100); up
 $('amt').addEventListener('input', updatePreview);
 $('plus').onclick = () => setAmt(amountVal() + 5);
 $('minus').onclick = () => setAmt(amountVal() - 5);
-document.querySelectorAll('.chip').forEach(b => b.onclick = () => setAmt(Number(b.dataset.v)));
+document.querySelectorAll('#amtChips .chip').forEach(b => b.onclick = () => setAmt(Number(b.dataset.v)));
 $('takeBtn').onclick = async () => {
   if (!cur) return;
   $('takeBtn').disabled = true;
