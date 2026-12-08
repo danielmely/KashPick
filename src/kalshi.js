@@ -52,6 +52,8 @@ export function normalizeMarket(m, event = {}) {
   };
 }
 
+export const debugSamples = { generic: [], crypto: [] };
+
 // Pull every open event with its nested markets (one paginated sweep).
 export async function fetchOpenMarkets({ maxPages = 60 } = {}) {
   const out = [];
@@ -61,7 +63,10 @@ export async function fetchOpenMarkets({ maxPages = 60 } = {}) {
     for (const ev of data.events || []) {
       for (const m of ev.markets || []) {
         if (m.status && !['active', 'open'].includes(m.status)) continue;
-        out.push(normalizeMarket(m, ev));
+        const n = normalizeMarket(m, ev);
+        out.push(n);
+        if (debugSamples.generic.length < 3 && n.yesAsk && n.yesBid) debugSamples.generic.push({ raw: m, normalized: n });
+        if (debugSamples.crypto.length < 3 && /^KX(BTC|ETH)/.test(m.ticker)) debugSamples.crypto.push({ raw: m, normalized: n });
       }
     }
     cursor = data.cursor;
