@@ -25,12 +25,62 @@
   .chips { display:flex; gap:8px; margin-bottom:8px; } .chip { flex:1; width:auto; height:36px; font-size:14px; }
   .take { width:100%; background:var(--acc); color:#1a1200; border:0; border-radius:12px; font-size:18px; font-weight:800; padding:14px; margin-top:6px; }
   .take:disabled { opacity:.4; }
+  .head { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; }
+  .link { background:none; border:1px solid var(--line); color:var(--txt); border-radius:10px; padding:8px 12px; font-size:13px; white-space:nowrap; }
+  .link.on { border-color:var(--good); color:var(--good); }
+  .field { width:100%; background:var(--bg); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:11px; font-size:15px; margin:4px 0 10px; font-family:inherit; }
+  textarea.field { min-height:110px; font-family:ui-monospace,Menlo,monospace; font-size:12px; }
+  .btn2 { background:var(--card); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:10px 14px; font-size:14px; }
+  h3.sec { font-size:15px; margin:16px 0 8px; } h3.sec:first-of-type { margin-top:4px; }
   .warn { color:var(--dim); font-size:12px; margin-top:16px; }
 </style>
 </head>
 <body>
-<h1>KashPick</h1>
-<div class="sub" id="sub">Scanning…</div>
+<div class="head">
+  <div><h1>KashPick</h1><div class="sub" id="sub">Scanning…</div></div>
+  <button class="link" id="kBtn">Connections</button>
+</div>
+<div class="card" id="kPanel" hidden>
+  <div id="passBox">
+    <div class="dim">App passcode</div>
+    <input class="field" id="kPass" type="password" autocomplete="off" placeholder="Passcode set on your server">
+  </div>
+
+  <h3 class="sec">Kalshi account</h3>
+  <div id="kConnected" hidden>
+    <div class="row"><div><b>Connected</b> <span class="dim" id="kHint"></span></div><button class="btn2" id="kDisc">Disconnect</button></div>
+    <div id="kBal" style="margin-top:6px"></div>
+    <div class="dim" style="margin-top:6px">Used to read your balance only. Trades in this app stay paper.</div>
+  </div>
+  <div id="kForm">
+    <div class="dim">API key ID</div>
+    <input class="field" id="kId" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. a952bcbe-ec3b-4b5b-b8f9-11dae589608c">
+    <div class="dim">Private key (the full PEM text)</div>
+    <textarea class="field" id="kKey" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="-----BEGIN RSA PRIVATE KEY-----"></textarea>
+    <button class="take" id="kGo">Connect Kalshi</button>
+    <div class="dim" style="margin-top:8px">Stored encrypted on your server and never shown again. Create the key in Kalshi under Account &amp; security &rarr; API keys.</div>
+  </div>
+  <div class="dim" id="kMsg" style="margin-top:8px"></div>
+
+  <h3 class="sec">Telegram alerts</h3>
+  <div id="tConnected" hidden>
+    <div class="row"><div><b>Connected</b> <span class="dim" id="tHint"></span></div><button class="btn2" id="tDisc">Disconnect</button></div>
+    <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="tOn"> Send alerts</label>
+    <div class="dim" style="margin-top:8px">Alert when net return is at least
+      <input class="field" id="tMin" type="number" inputmode="decimal" step="0.5" min="1" max="50" style="width:84px;display:inline-block;margin:0 6px"> %
+      <br>Two-leg locks always alert.</div>
+    <div style="display:flex;gap:8px;margin-top:6px"><button class="btn2" id="tSave">Save</button><button class="btn2" id="tTest">Send test</button></div>
+  </div>
+  <div id="tForm">
+    <div class="dim">Bot token (the same bot KashCow uses works)</div>
+    <input class="field" id="tToken" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456789:ABC...">
+    <div class="dim">Your chat ID</div>
+    <input class="field" id="tChat" inputmode="numeric" autocomplete="off" placeholder="e.g. 123456789">
+    <button class="take" id="tGo">Connect Telegram</button>
+    <div class="dim" style="margin-top:8px">Get your chat ID by messaging @userinfobot in Telegram. Press Start on the bot first so it can message you.</div>
+  </div>
+  <div class="dim" id="tMsg" style="margin-top:8px"></div>
+</div>
 <div id="pick"></div>
 <div class="card" id="takeBox" hidden>
   <div class="dim">Amount (paper money)</div>
@@ -95,9 +145,9 @@ $('takeBtn').onclick = async () => {
   if (!cur) return;
   $('takeBtn').disabled = true;
   try {
-    const r = await fetch('/api/take', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: curKey, amount: amountVal() }) });
+    const r = await authFetch('/api/take', { method: 'POST', body: JSON.stringify({ key: curKey, amount: amountVal() }) });
     const j = await r.json();
-    $('msg').textContent = j.ok ? 'Taken: ' + j.contracts + ' contracts for ' + money(j.cost) + ' (paper)' : (j.error || 'Failed');
+    $('msg').textContent = r.status === 401 ? 'Enter your passcode under Connections, then tap Take Trade again' : j.ok ? 'Taken: ' + j.contracts + ' contracts for ' + money(j.cost) + ' (paper)' : (j.error || 'Failed');
     $('msg').className = 'dim ' + (j.ok ? 'pos' : 'neg');
   } catch (e) { $('msg').textContent = 'Network error'; }
   await refresh();
@@ -110,6 +160,13 @@ async function refresh() {
     $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
       : '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
     $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
+    $('kBtn').hidden = !s.kalshi || !s.kalshi.enabled;
+    if (s.kalshi && !$('kPanel').dataset.init) {
+      $('kPanel').dataset.init = 1;
+      showPassBox(!getPass());
+      showK(s.kalshi.connected && Boolean(getPass())); showT(s.telegram.configured && Boolean(getPass()));
+      if (getPass() && (s.kalshi.connected || s.telegram.configured)) loadStatus();
+    }
     cash = s.paper.cash;
     cur = s.pick;
     $('takeBox').hidden = !cur;
@@ -127,6 +184,86 @@ async function refresh() {
       <div class="dim">${esc(x.label)}</div></div>`).join('') || '<div class="empty">No paper trades yet</div>';
   } catch (e) { $('sub').textContent = 'Offline'; }
 }
+
+// ---- Connections (Kalshi + Telegram) ----
+const getPass = () => { try { return localStorage.getItem('kp_pass') || ''; } catch { return ''; } };
+const setPass = v => { try { v ? localStorage.setItem('kp_pass', v) : localStorage.removeItem('kp_pass'); } catch {} };
+function showPassBox(show) { $('passBox').hidden = !show; }
+async function authFetch(url, opts = {}) {
+  const pass = $('kPass').value || getPass();
+  const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'content-type': 'application/json', 'x-passcode': pass } });
+  if (r.status === 401 || r.status === 429) { if (r.status === 401) setPass(''); $('kPanel').hidden = false; showPassBox(true); }
+  else if (pass && r.ok) { setPass(pass); showPassBox(false); }
+  return r;
+}
+const say = (id, t, cls) => { $(id).textContent = t || ''; $(id).className = 'dim ' + (cls || ''); };
+const jsonOf = async r => r.json().catch(() => ({ ok: false, error: 'Unexpected response' }));
+function paintBtn() { $('kBtn').classList.toggle('on', !$('kConnected').hidden || !$('tConnected').hidden); }
+
+function showK(c) { $('kConnected').hidden = !c; $('kForm').hidden = c; paintBtn(); }
+function showT(c) { $('tConnected').hidden = !c; $('tForm').hidden = c; paintBtn(); }
+
+async function loadStatus() {
+  if (!getPass() && !$('kPass').value) { showPassBox(true); return; }
+  let r = await authFetch('/api/kalshi/status'); let j = await jsonOf(r);
+  if (j.ok) {
+    showK(j.connected);
+    if (j.connected) {
+      $('kHint').textContent = '· key …' + (j.keyHint || '');
+      $('kBal').innerHTML = j.error ? '<span class="neg">' + esc(j.error) + '</span>'
+        : 'Balance <b>' + money(j.balance) + '</b> · Portfolio <b>' + money(j.portfolioValue) + '</b>';
+    }
+  }
+  r = await authFetch('/api/telegram/status'); j = await jsonOf(r);
+  if (j.ok) {
+    showT(j.configured);
+    if (j.configured) {
+      $('tHint').textContent = j.source === 'env' ? '· set on the server' : '· chat …' + (j.chatHint || '');
+      $('tDisc').hidden = j.source === 'env';
+      $('tOn').checked = j.enabled; $('tMin').value = j.minEvPct;
+    } else if (j.savedButUnreadable) say('tMsg', 'A saved Telegram connection could not be read (passcode changed?). Connect again.', 'neg');
+  }
+}
+$('kBtn').onclick = () => { $('kPanel').hidden = !$('kPanel').hidden; if (!$('kPanel').hidden) loadStatus(); };
+
+$('kGo').onclick = async () => {
+  say('kMsg', 'Checking with Kalshi…'); $('kGo').disabled = true;
+  try {
+    const r = await authFetch('/api/kalshi/connect', { method: 'POST', body: JSON.stringify({ keyId: $('kId').value, privateKey: $('kKey').value }) });
+    const j = await jsonOf(r);
+    if (j.ok) { $('kKey').value = ''; $('kId').value = ''; say('kMsg', 'Connected.', 'pos'); await loadStatus(); }
+    else say('kMsg', j.error || 'Could not connect', 'neg');
+  } catch { say('kMsg', 'Network error', 'neg'); }
+  $('kGo').disabled = false;
+};
+$('kDisc').onclick = async () => {
+  const j = await jsonOf(await authFetch('/api/kalshi/disconnect', { method: 'POST' }));
+  if (j.ok) { showK(false); say('kMsg', 'Disconnected. Key deleted from the server.', 'pos'); }
+};
+
+$('tGo').onclick = async () => {
+  say('tMsg', 'Sending a test message…'); $('tGo').disabled = true;
+  try {
+    const r = await authFetch('/api/telegram/connect', { method: 'POST', body: JSON.stringify({ token: $('tToken').value, chatId: $('tChat').value }) });
+    const j = await jsonOf(r);
+    if (j.ok) { $('tToken').value = ''; $('tChat').value = ''; say('tMsg', 'Connected. Check Telegram for a confirmation.', 'pos'); await loadStatus(); }
+    else say('tMsg', j.error || 'Could not connect', 'neg');
+  } catch { say('tMsg', 'Network error', 'neg'); }
+  $('tGo').disabled = false;
+};
+$('tSave').onclick = async () => {
+  const j = await jsonOf(await authFetch('/api/telegram/settings', { method: 'POST', body: JSON.stringify({ enabled: $('tOn').checked, minEvPct: Number($('tMin').value) }) }));
+  say('tMsg', j.ok ? 'Saved.' : (j.error || 'Could not save'), j.ok ? 'pos' : 'neg');
+};
+$('tTest').onclick = async () => {
+  const j = await jsonOf(await authFetch('/api/telegram/test', { method: 'POST' }));
+  say('tMsg', j.ok ? 'Test sent. Check Telegram.' : (j.error || 'Could not send'), j.ok ? 'pos' : 'neg');
+};
+$('tDisc').onclick = async () => {
+  const j = await jsonOf(await authFetch('/api/telegram/disconnect', { method: 'POST' }));
+  if (j.ok) { showT(false); say('tMsg', 'Disconnected. Token deleted from the server.', 'pos'); }
+};
+
 refresh(); setInterval(refresh, 30000);
 </script>
 </body>
