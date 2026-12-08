@@ -70,6 +70,7 @@
   <button class="nav" data-go="calc">Profit calculator</button>
   <button class="nav" data-go="risk" id="navRisk">Risk management</button>
   <button class="nav" data-go="conn" id="kBtn">Connections</button>
+  <button class="nav" data-go="bt" id="navBt">Backtest</button>
   <button class="nav" data-go="stats">Stats</button>
 </nav>
 <section class="page" data-page="home" hidden>
@@ -171,6 +172,21 @@
 
 </div>
 </section>
+<section class="page" data-page="bt" hidden>
+<div class="card calc">
+  <div class="dim">Replays the scoring engine on markets that already settled, taking the single best bet every 3 hours, and checks it against what really happened.</div>
+  <div class="g">
+    <div><label>Days back</label><input id="bDays" type="number" inputmode="numeric" min="1" max="14" step="1" value="7"></div>
+    <div><label>Bet size ($)</label><input id="bStake" type="number" inputmode="decimal" min="1" step="1" value="10"></div>
+    <div><label>Min net return %</label><input id="bEv" type="number" inputmode="decimal" min="0" max="50" step="0.5" value="2"></div>
+  </div>
+  <label>Sample size (events)</label>
+  <div class="chips" id="bSize"><button class="chip" data-v="20">20</button><button class="chip" data-v="40">40</button><button class="chip" data-v="80">80</button></div>
+  <button class="take" id="bRun">Run backtest</button>
+  <div class="dim" id="bMsg" style="margin-top:8px"></div>
+</div>
+<div id="bOut"></div>
+</section>
 <section class="page" data-page="stats" hidden>
 <div class="card"><div class="stats" id="stats"></div></div>
 <h3 style="font-size:15px;margin:16px 0 8px">Paper trades</h3>
@@ -207,7 +223,7 @@ function candHtml(p, best) {
   </div>`;
 }
 
-const PAGES = { home: 'Best bet', calc: 'Profit calculator', risk: 'Risk management', conn: 'Connections', stats: 'Stats' };
+const PAGES = { home: 'Best bet', calc: 'Profit calculator', bt: 'Backtest', risk: 'Risk management', conn: 'Connections', stats: 'Stats' };
 let page = 'home';
 function openMenu(o) { $('drawer').classList.toggle('open', o); $('scrim').hidden = !o; }
 function go(name) {
@@ -221,6 +237,7 @@ function go(name) {
   window.scrollTo(0, 0);
   if (name === 'conn' && typeof loadStatus === 'function') loadStatus();
   if (name === 'risk' && typeof loadLive === 'function') loadLive();
+  if (name === 'bt' && typeof btPoll === 'function' && getPass()) btPoll();
 }
 $('menuBtn').onclick = () => openMenu(true); $('scrim').onclick = () => openMenu(false);
 document.querySelectorAll('.nav').forEach(b => b.onclick = () => go(b.dataset.go));
@@ -310,6 +327,52 @@ function paintFit(f) {
     + '<button class="chip" id="useMax" style="width:100%;margin-top:8px"' + (f.maxAmount < 1 ? ' disabled' : '') + '>Set amount to ' + money(f.maxAmount) + '</button>';
   const b = $('useMax'); if (b) b.onclick = () => { setAmt(f.maxAmount); go('home'); };
 }
+
+let bSize = 40, bTimer = null;
+document.querySelectorAll('#bSize .chip').forEach(b => b.onclick = () => { bSize = Number(b.dataset.v); paintBSize(); });
+function paintBSize() { document.querySelectorAll('#bSize .chip').forEach(b => b.style.borderColor = Number(b.dataset.v) === bSize ? 'var(--acc)' : ''); }
+paintBSize();
+function curveSvg(pts) {
+  if (pts.length < 2) return '';
+  const w = 320, h = 90, lo = Math.min(0, ...pts), hi = Math.max(0, ...pts), span = (hi - lo) || 1;
+  const x = i => (i / (pts.length - 1)) * w, y = v => h - ((v - lo) / span) * (h - 6) - 3;
+  const d = pts.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ');
+  return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:90px"><line x1="0" x2="' + w + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="var(--line)" stroke-dasharray="3 3"/><path d="' + d + '" fill="none" stroke="' + (pts[pts.length - 1] >= 0 ? 'var(--good)' : 'var(--bad)') + '" stroke-width="2"/></svg>';
+}
+function paintBt(st) {
+  const el = $('bOut');
+  if (st.running) { $('bMsg').textContent = st.progress || 'Running…'; $('bRun').disabled = true; } else { $('bRun').disabled = false; }
+  if (st.error) { $('bMsg').textContent = st.error; $('bMsg').className = 'dim neg'; return; }
+  if (!st.result) { if (!st.running) el.innerHTML = ''; return; }
+  const r = st.result, si = r.sampleInfo, sg = x => (x < 0 ? '-' : '+') + money(Math.abs(x));
+  if (!st.running) { $('bMsg').textContent = 'Finished ' + new Date(st.finishedAt).toLocaleTimeString() + ' · ' + si.withHistory + ' markets from ' + si.events + ' events, last ' + si.days + ' days'; $('bMsg').className = 'dim'; }
+  if (!r.trades) { el.innerHTML = '<div class="card empty">No bets cleared the bar in this sample.<br>Try a lower minimum return or more days.</div>'; return; }
+  const row = (k, v, cls) => '<div class="r"><span>' + k + '</span><b class="' + (cls || '') + '">' + v + '</b></div>';
+  el.innerHTML = '<div class="card calc">'
+    + row('Bets placed', r.trades + ' (' + r.wins + ' won)') + row('Win rate', pct(r.winRate))
+    + row('Profit / loss', sg(r.pnl) + ' on ' + money(r.staked) + ' staked', r.pnl >= 0 ? 'pos' : 'neg')
+    + row('Return on money staked', pct(r.roi), r.pnl >= 0 ? 'pos' : 'neg') + row('Worst dip', '-' + money(r.maxDrawdown), 'neg')
+    + row('Model said win chance', pct(r.avgPredicted)) + row('Average price paid', pct(r.avgPaid))
+    + '<div style="margin-top:10px" class="dim">Profit over time</div>' + curveSvg(r.curve) + '</div>'
+    + (r.calibration.length ? '<div class="card calc"><b>Was the model right?</b><div class="dim" style="margin:4px 0 6px">Chance it predicted vs how often those bets won</div>'
+      + r.calibration.map(b => row(Math.round(b.lo * 100) + '–' + Math.min(100, Math.round(b.hi * 100)) + '% (' + b.n + ' bets)', 'said ' + pct(b.predicted) + ' · won ' + pct(b.actual))).join('') + '</div>' : '')
+    + (r.byEdge.length ? '<div class="card calc"><b>Bigger edge, better result?</b>' + r.byEdge.map(b => row((b.lo * 100) + (b.hi >= 10 ? '%+' : '–' + (b.hi * 100) + '%') + ' predicted (' + b.n + ' bets)', 'ROI ' + pct(b.roi), b.roi >= 0 ? 'pos' : 'neg')).join('') + '</div>' : '')
+    + '<h3 style="font-size:15px;margin:16px 0 8px">Latest simulated bets</h3>'
+    + r.list.slice(0, 15).map(x => '<div class="card"><div class="row"><div><span class="side ' + esc(x.side === 'lock' ? 'yes' : x.side) + '">' + esc(x.side.toUpperCase()) + '</span> ' + x.contracts + '× @ ' + c(x.price) + '</div><div class="' + (x.pnl >= 0 ? 'pos' : 'neg') + '">' + sg(x.pnl) + '</div></div><div class="dim">' + esc(x.label) + '</div></div>').join('')
+    + '<div class="warn">Indicative only. It uses hourly price snapshots from a sample of events, not every market the live scanner sees, and past results do not promise future ones. Fees are included.</div>';
+}
+async function btPoll() {
+  const r = await authFetch('/api/backtest/status'); const j = await jsonOf(r);
+  if (!j.ok) { $('bMsg').textContent = j.error || 'Could not load'; return; }
+  paintBt(j);
+  clearTimeout(bTimer); if (j.running) bTimer = setTimeout(btPoll, 2000);
+}
+$('bRun').onclick = async () => {
+  $('bMsg').className = 'dim'; $('bMsg').textContent = 'Starting…';
+  const j = await jsonOf(await authFetch('/api/backtest/run', { method: 'POST', body: JSON.stringify({ days: Number($('bDays').value), stake: Number($('bStake').value), minEvPct: Number($('bEv').value), maxEvents: bSize }) }));
+  if (!j.ok) { $('bMsg').textContent = j.error || 'Could not start'; $('bMsg').className = 'dim neg'; return; }
+  btPoll();
+};
 function setAmt(v) { $('amt').value = Math.max(1, Math.round(v * 100) / 100); updatePreview(); }
 $('amt').addEventListener('input', updatePreview);
 $('plus').onclick = () => setAmt(amountVal() + 5);

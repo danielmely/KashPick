@@ -17,3 +17,6 @@ Real orders are guarded by: daily loss stop, open-exposure cap, % of balance per
 
 ## Profit calculator
 The home screen has a calculator: enter price (cents), amount and your win chance to see contracts, fees, profit if win, loss if lose, break-even chance and expected profit. "Use current pick" fills it from the live suggestion.
+
+## Backtest
+Menu → Backtest. Pulls recently settled markets (whole events, so ladders work), loads hourly price history, replays the scoring engine every 3 hours taking the single best bet, and compares it with how each market settled (fees included). Shows win rate, profit, worst dip, model-vs-actual calibration and a profit curve. It samples events and uses hourly snapshots, so treat it as indicative. History is cached in `backtest_cache.json` under `DATA_DIR`. `BACKTEST_PAUSE_MS` (default 350) spaces out Kalshi requests.

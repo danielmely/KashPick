@@ -10,6 +10,7 @@ import * as vault from './vault.js';
 import * as tg from './telegram.js';
 import { parsePrivateKey, getBalance, authedPost } from './kalshiAuth.js';
 import * as live from './live.js';
+import { loadSample, runBacktest } from './backtest.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -71,6 +72,21 @@ function liveFit(l, r) {
   if (maxAmount < 1) blockers.push('No room left under ' + caps[0][0]);
   return { single: true, ticker: leg.ticker, side: leg.side, priceCents: Math.round(leg.price * 100), perContract: per, maxAmount,
     maxContracts: Math.floor(maxAmount / per), limitedBy: caps[0][0], balance: bal, blockers };
+}
+
+
+// ---- Backtest (background job; one at a time) ----
+const bt = { running: false, progress: '', error: null, result: null, params: null, finishedAt: null };
+async function runBacktestJob(p) {
+  Object.assign(bt, { running: true, progress: 'Starting…', error: null, result: null, params: p, finishedAt: null });
+  try {
+    const data = await loadSample({ days: p.days, maxEvents: p.maxEvents, cacheFile: path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'backtest_cache.json'),
+      pauseMs: Number(process.env.BACKTEST_PAUSE_MS ?? 350), onProgress: t => { bt.progress = t; } });
+    bt.progress = 'Replaying…';
+    const r = runBacktest(data.sample, { stake: p.stake, minEv: p.minEv, stepHours: 3 });
+    bt.result = { ...r, sampleInfo: { events: data.events, markets: data.markets, withHistory: data.withHistory, days: p.days } };
+  } catch (e) { bt.error = e.message; }
+  bt.running = false; bt.progress = ''; bt.finishedAt = Date.now();
 }
 
 async function settleLiveOrders() {
@@ -229,6 +245,24 @@ http.createServer(async (req, res) => {
     if (!authCheck(req, res, { required: true })) return;
     vault.remove('telegram'); tgCache = null;
     return send(res, 200, { ok: true, configured: Boolean(tgCreds()) });
+  }
+  if (url.pathname === '/api/backtest/status' && req.method === 'GET') {
+    if (!authCheck(req, res, { required: true })) return;
+    return send(res, 200, { ok: true, running: bt.running, progress: bt.progress, error: bt.error, result: bt.result, params: bt.params, finishedAt: bt.finishedAt });
+  }
+  if (url.pathname === '/api/backtest/run' && req.method === 'POST') {
+    if (!authCheck(req, res, { required: true })) return;
+    if (bt.running) return send(res, 409, { ok: false, error: 'A backtest is already running' });
+    try {
+      const b = JSON.parse(await readBody(req, 1024));
+      const days = Number(b.days), stake = Number(b.stake), minEv = Number(b.minEvPct) / 100, maxEvents = Number(b.maxEvents);
+      if (!(days >= 1 && days <= 14)) return send(res, 400, { ok: false, error: 'Days must be between 1 and 14' });
+      if (!(stake >= 1 && stake <= 1000)) return send(res, 400, { ok: false, error: 'Stake must be between $1 and $1000' });
+      if (!(minEv >= 0 && minEv <= 0.5)) return send(res, 400, { ok: false, error: 'Minimum net return must be between 0% and 50%' });
+      if (!(maxEvents >= 5 && maxEvents <= 80)) return send(res, 400, { ok: false, error: 'Sample size must be between 5 and 80 events' });
+      runBacktestJob({ days, stake, minEv, maxEvents });
+      return send(res, 200, { ok: true });
+    } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
   if (url.pathname === '/api/live/status' && req.method === 'GET') {
     if (!authCheck(req, res, { required: true })) return;

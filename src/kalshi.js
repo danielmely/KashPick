@@ -4,7 +4,7 @@ const BASE = process.env.KALSHI_BASE || 'https://api.elections.kalshi.com/trade-
 let coolUntil = 0; // shared cooldown after Kalshi says "too many requests"
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function getJson(path, params = {}, tries = 4) {
+export async function getJson(path, params = {}, tries = 4) {
   const url = new URL(BASE + path);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
   let lastErr;
