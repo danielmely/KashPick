@@ -149,7 +149,7 @@ async function runBacktestJob(p) {
     const data = await loadSample({ days: p.days, maxEvents: p.maxEvents, maxMarkets: Math.max(1500, p.maxEvents * 8), cacheFile: path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'backtest_cache.json'),
       pauseMs: Number(process.env.BACKTEST_PAUSE_MS ?? 350), onProgress: t => { bt.progress = t; } });
     bt.progress = 'Replaying…';
-    const r = runBacktest(data.sample, { stake: p.stake, minEv: p.minEv, stepHours: 3 });
+    const r = runBacktest(data.sample, { stake: p.stake, minEv: p.minEv, stepHours: 3, sellPct: p.sellPct });
     bt.result = { ...r, sampleInfo: { events: data.events, markets: data.markets, withHistory: data.withHistory, days: p.days } };
   } catch (e) { bt.error = e.message; }
   bt.running = false; bt.progress = ''; bt.finishedAt = Date.now();
@@ -443,12 +443,13 @@ http.createServer(async (req, res) => {
     if (bt.running) return send(res, 409, { ok: false, error: 'A backtest is already running' });
     try {
       const b = JSON.parse(await readBody(req, 1024));
-      const days = Number(b.days), stake = Number(b.stake), minEv = Number(b.minEvPct) / 100, maxEvents = Number(b.maxEvents);
+      const days = Number(b.days), stake = Number(b.stake), minEv = Number(b.minEvPct) / 100, maxEvents = Number(b.maxEvents), sellPct = Number(b.sellPct || 0);
       if (!(days >= 1 && days <= 180)) return send(res, 400, { ok: false, error: 'Days must be between 1 and 180' });
       if (!(stake >= 1 && stake <= 1000)) return send(res, 400, { ok: false, error: 'Stake must be between $1 and $1000' });
       if (!(minEv >= 0 && minEv <= 0.5)) return send(res, 400, { ok: false, error: 'Minimum net return must be between 0% and 50%' });
       if (!(maxEvents >= 5 && maxEvents <= 1500)) return send(res, 400, { ok: false, error: 'Sample size must be between 5 and 1500 events' });
-      runBacktestJob({ days, stake, minEv, maxEvents });
+      if (![0, 50, 75].includes(sellPct)) return send(res, 400, { ok: false, error: 'Sell target must be off, 50% or 75%' });
+      runBacktestJob({ days, stake, minEv, maxEvents, sellPct });
       return send(res, 200, { ok: true });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }

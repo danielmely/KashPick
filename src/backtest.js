@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getJson, normalizeMarket } from './kalshi.js';
-import { scoreMarkets, CFG } from './scoring.js';
+import { scoreMarkets, CFG, fee as feeOf } from './scoring.js';
 
 const H = 3600e3;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -37,7 +37,9 @@ function withCfg(over, fn) {
   try { return fn(); } finally { Object.assign(CFG, saved); }
 }
 
-export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, startTs, endTs } = {}) {
+export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, startTs, endTs, sellPct = 0 } = {}) {
+  const resultMeta = new Map(sample.map(x => [x.meta.ticker, x.meta.closeTs]));
+  const candlesOf = new Map(sample.map(x => [x.meta.ticker, x.candles]));
   const resultOf = new Map(sample.map(x => [x.meta.ticker, x.meta.result]));
   const closes = sample.map(x => x.meta.closeTs).filter(Boolean);
   if (!closes.length) return summarize([], stake);
@@ -56,11 +58,23 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
       if (n < 1) continue;
       taken.add(key);
       const wonLegs = legs.filter((l, i) => results[i] === l.side).length;
-      const pair = pick.type === 'pair', won = pair ? wonLegs >= 1 : wonLegs === 1;
-      const pnl = n * wonLegs - n * per;
+      const pair = pick.type === 'pair';
+      let pnl = n * wonLegs - n * per, soldEarly = false;
+      if (sellPct > 0 && !pair) { // sell as soon as the best bid would lock in the target return (after exit fees); hourly prices, so a spike inside an hour is missed
+        const l = legs[0], cost = n * per, closeTs = resultMeta.get(l.ticker);
+        for (const c of candlesOf.get(l.ticker) || []) {
+          if (c.ts <= t) continue;
+          if (c.ts >= closeTs) break;
+          const bid = l.side === 'yes' ? c.yesBid : 1 - c.yesAsk;
+          if (!(bid > 0 && bid < 1)) continue;
+          const value = n * (bid - feeOf(bid));
+          if ((value - cost) / cost >= sellPct / 100) { pnl = value - cost; soldEarly = true; break; }
+        }
+      }
+      const won = pair ? wonLegs >= 1 : (soldEarly ? pnl > 0 : wonLegs === 1);
       trades.push({ ts: t, ticker: legs[0].ticker, label: legs.map(l => `${l.side.toUpperCase()} ${l.subtitle || l.title}`).join(' + '), type: pick.type,
         side: pair ? 'lock' : legs[0].side, price: per - legs.reduce((a, l) => a + l.fee, 0), fee: legs.reduce((a, l) => a + l.fee, 0), contracts: n,
-        cost: n * per, estProb: pair ? 1 : pick.estProb, ev: pick.ev, confidence: pick.confidence, won, pnl });
+        cost: n * per, estProb: pair ? 1 : pick.estProb, ev: pick.ev, confidence: pick.confidence, won, pnl, soldEarly });
     }
   });
   return summarize(trades, stake);
@@ -75,7 +89,7 @@ export function summarize(trades, stake) {
   const bucket = (lo, hi) => { const b = trades.filter(x => x.estProb >= lo && x.estProb < hi); return { lo, hi, n: b.length, predicted: b.length ? b.reduce((a, x) => a + x.estProb, 0) / b.length : null, actual: b.length ? b.filter(x => x.won).length / b.length : null }; };
   const edgeB = (lo, hi) => { const b = trades.filter(x => x.ev >= lo && x.ev < hi); const c = b.reduce((a, x) => a + x.cost, 0); return { lo, hi, n: b.length, roi: c ? b.reduce((a, x) => a + x.pnl, 0) / c : null }; };
   return {
-    trades: n, wins, winRate: n ? wins / n : null, staked, pnl, roi: staked ? pnl / staked : null, maxDrawdown: dd, stake,
+    soldEarly: trades.filter(x => x.soldEarly).length, trades: n, wins, winRate: n ? wins / n : null, staked, pnl, roi: staked ? pnl / staked : null, maxDrawdown: dd, stake,
     avgPredicted: avg(x => x.estProb), avgPaid: avg(x => x.price + x.fee), curve,
     calibration: [bucket(0, 0.3), bucket(0.3, 0.5), bucket(0.5, 0.7), bucket(0.7, 1.01)].filter(b => b.n),
     byEdge: [edgeB(0, 0.05), edgeB(0.05, 0.1), edgeB(0.1, 10)].filter(b => b.n),

@@ -205,6 +205,9 @@
   </div>
   <label>Sample size (events)</label>
   <div class="chips" id="bSize"><button class="chip" data-v="60">60</button><button class="chip" data-v="120">120</button><button class="chip" data-v="250">250</button><button class="chip" data-v="600">600</button><button class="chip" data-v="1500">1500</button></div>
+  <label>Exit rule</label>
+  <div class="chips" id="bSell"><button class="chip" data-v="0">Hold to settle</button><button class="chip" data-v="50">Sell at +50%</button><button class="chip" data-v="75">Sell at +75%</button></div>
+  <div class="dim" style="margin-bottom:8px">Sell as soon as the best bid would lock in that gain after fees. Uses hourly prices, so a quick spike inside an hour is missed. Two-leg locks are always held.</div>
   <button class="take" id="bRun">Run backtest</button>
   <div class="dim" id="bMsg" style="margin-top:8px"></div>
 </div>
@@ -359,7 +362,10 @@ function paintFit(f) {
   const b = $('useMax'); if (b) b.onclick = () => { setAmt(f.maxAmount); go('home'); };
 }
 
-let bSize = 120, bTimer = null;
+let bSize = 120, bSell = 0, bTimer = null;
+document.querySelectorAll('#bSell .chip').forEach(b => b.onclick = () => { bSell = Number(b.dataset.v); paintBSell(); });
+function paintBSell() { document.querySelectorAll('#bSell .chip').forEach(b => b.style.borderColor = Number(b.dataset.v) === bSell ? 'var(--acc)' : ''); }
+paintBSell();
 document.querySelectorAll('#bSize .chip').forEach(b => b.onclick = () => { bSize = Number(b.dataset.v); paintBSize(); });
 function paintBSize() { document.querySelectorAll('#bSize .chip').forEach(b => b.style.borderColor = Number(b.dataset.v) === bSize ? 'var(--acc)' : ''); }
 paintBSize();
@@ -380,7 +386,7 @@ function paintBt(st) {
   if (!r.trades) { el.innerHTML = '<div class="card empty">No bets cleared the bar in this sample.<br>Try a lower minimum return, more days or a larger sample.</div>'; return; }
   const row = (k, v, cls) => '<div class="r"><span>' + k + '</span><b class="' + (cls || '') + '">' + v + '</b></div>';
   el.innerHTML = '<div class="card calc">'
-    + row('Bets placed', r.trades + ' (' + r.wins + ' won)') + row('Win rate', pct(r.winRate))
+    + row('Bets placed', r.trades + ' (' + r.wins + ' won)') + (r.soldEarly ? row('Sold early at target', r.soldEarly + ' of ' + r.trades) : '') + row('Win rate', pct(r.winRate))
     + row('Profit / loss', sg(r.pnl) + ' on ' + money(r.staked) + ' staked', r.pnl >= 0 ? 'pos' : 'neg')
     + row('Return on money staked', pct(r.roi), r.pnl >= 0 ? 'pos' : 'neg') + row('Worst dip', '-' + money(r.maxDrawdown), 'neg')
     + row('Model said win chance', pct(r.avgPredicted)) + row('Average price paid', pct(r.avgPaid))
@@ -400,7 +406,7 @@ async function btPoll() {
 }
 $('bRun').onclick = async () => {
   $('bMsg').className = 'dim'; $('bMsg').textContent = 'Starting…';
-  const j = await jsonOf(await authFetch('/api/backtest/run', { method: 'POST', body: JSON.stringify({ days: Number($('bDays').value), stake: Number($('bStake').value), minEvPct: Number($('bEv').value), maxEvents: bSize }) }));
+  const j = await jsonOf(await authFetch('/api/backtest/run', { method: 'POST', body: JSON.stringify({ days: Number($('bDays').value), stake: Number($('bStake').value), minEvPct: Number($('bEv').value), maxEvents: bSize, sellPct: bSell }) }));
   if (!j.ok) { $('bMsg').textContent = j.error || 'Could not start'; $('bMsg').className = 'dim neg'; return; }
   btPoll();
 };

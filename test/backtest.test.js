@@ -39,6 +39,21 @@ test('runBacktest never peeks past the scan time and books each market once', ()
   assert.equal(r.trades, r.wins + r.list.filter(x => !x.won).length);
 });
 
+test('sell-at-target exit: sells when the bid reaches the gain, holds when it never does, off means settle', () => {
+  const base = runBacktest(sample, { stake: 10, minEv: 0.0 });
+  const first = base.list[base.list.length - 1];
+  assert.equal(first.soldEarly, false);
+  const close = sample.find(x => x.meta.ticker === first.ticker).meta.closeTs;
+  assert.ok(first.ts + H < close);
+  const spike = sample.map(x => x.meta.ticker !== first.ticker ? x : { ...x, candles: [...x.candles.filter(c => c.ts <= first.ts),
+    first.side === 'yes' ? { ts: first.ts + H, yesBid: 0.97, yesAsk: 0.98, vol: 1, oi: 1 } : { ts: first.ts + H, yesBid: 0.02, yesAsk: 0.03, vol: 1, oi: 1 }] });
+  const r = runBacktest(spike, { stake: 10, minEv: 0.0, sellPct: 50 });
+  const t = r.list.find(x => x.ticker === first.ticker && x.ts === first.ts);
+  assert.equal(t.soldEarly, true); assert.ok(t.pnl / t.cost >= 0.5, 'locked in at least the target'); assert.equal(t.won, true);
+  assert.equal(runBacktest(spike, { stake: 10, minEv: 0.0, sellPct: 0 }).list.find(x => x.ticker === first.ticker && x.ts === first.ts).soldEarly, false);
+  assert.equal(r.soldEarly >= 1, true);
+});
+
 test('summarize: pnl, win rate, drawdown, calibration', () => {
   const t = (won, price, estProb, ev) => ({ ts: 0, ticker: 'x', side: 'yes', price, fee: 0.02, contracts: 10, cost: 10 * (price + 0.02), estProb, ev, won, pnl: won ? 10 - 10 * (price + 0.02) : -10 * (price + 0.02) });
   const s = summarize([t(true, 0.4, 0.5, 0.06), t(false, 0.4, 0.5, 0.06), t(false, 0.4, 0.5, 0.06), t(true, 0.8, 0.9, 0.03)], 10);
