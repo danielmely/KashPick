@@ -24,7 +24,7 @@ const state = { lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: n
 
 async function loadMarkets() {
   if (!MOCK) return fetchOpenMarkets();
-  const fx = JSON.parse(fs.readFileSync(path.join(__dir, '..', 'test', 'fixtures.json'), 'utf8'));
+  const fx = JSON.parse(fs.readFileSync(process.env.MOCK_FIXTURE || path.join(__dir, '..', 'test', 'fixtures.json'), 'utf8'));
   const base = Date.now();
   return fx.markets.map(m => ({ ...m, closeTs: base + m.closeInMin * 60000 }));
 }
@@ -55,8 +55,8 @@ async function maybeAlert(pick) {
 }
 
 // How the current best bet fits the user's risk limits (shown on the Risk page).
-function liveFit(l, r) {
-  const p = state.pick, s = l.settings;
+function liveFit(l, r, key) {
+  const p = (key && state.top.find(c => keyOf(c) === key)) || state.pick, s = l.settings;
   if (!p) return null;
   if (p.type !== 'single') return { single: false };
   const leg = p.legs[0], per = leg.price + leg.fee;
@@ -269,7 +269,7 @@ http.createServer(async (req, res) => {
     if (!authCheck(req, res, { required: true })) return;
     const l = live.load();
     const { openTickers, ...risk } = live.riskStatus(l);
-    return send(res, 200, { ok: true, fit: liveFit(l, { ...risk, openTickers }), settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
+    return send(res, 200, { ok: true, fit: liveFit(l, { ...risk, openTickers }, url.searchParams.get('key')), settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
       orders: l.orders.slice(-10).reverse().map(o => ({ ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, count: o.count, limitCents: o.limitCents, status: o.status, fills: o.fills ?? null, spend: o.spend, pnl: o.pnl ?? null, settled: Boolean(o.settled), error: o.error || null })) });
   }
   if (url.pathname === '/api/live/settings' && req.method === 'POST') {

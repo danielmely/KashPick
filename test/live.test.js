@@ -321,3 +321,20 @@ test('validateSettings: risk fields are bounded', () => {
   const ok = live.validateSettings({ maxDailyLoss: 7.5, maxOpen: 40, maxPctBalance: 5, streakLimit: 4 }, cur);
   assert.deepEqual([ok.settings.maxDailyLoss, ok.settings.maxOpen, ok.settings.maxPctBalance, ok.settings.streakLimit], [7.5, 40, 5, 4]);
 });
+
+test('a runner-up can be taken as a paper trade by its key', async () => {
+  const PORT = 4950 + Math.floor(Math.random() * 40), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ru-'));
+  const app = await startApp({ PORT: String(PORT), DATA_DIR: dir, MOCK_FIXTURE: path.resolve('test/fixtures_multi.json') });
+  try {
+    const st = await (await fetch(`http://localhost:${PORT}/api/state`)).json();
+    assert.ok(st.top.length >= 3, 'fixture yields runners-up');
+    const ru = st.top[1], key = ru.legs.map(l => `${l.ticker}:${l.side}`).join('|');
+    const r = await fetch(`http://localhost:${PORT}/api/take`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, amount: 5 }) });
+    const j = await r.json();
+    assert.equal(r.status, 200); assert.equal(j.ok, true);
+    const after = await (await fetch(`http://localhost:${PORT}/api/state`)).json();
+    assert.ok(after.positions.some(p => p.label.includes(ru.legs[0].subtitle)), 'the runner-up is in the paper ledger');
+    const bad = await fetch(`http://localhost:${PORT}/api/take`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: 'NOPE:yes', amount: 5 }) });
+    assert.equal(bad.status, 409);
+  } finally { app.kill(); }
+});

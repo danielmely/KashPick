@@ -11,6 +11,7 @@
   h1 { font-size:20px; margin:0 0 2px; } .sub { color:var(--dim); font-size:13px; margin-bottom:14px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin-bottom:12px; }
   .pick { border-color:var(--acc); }
+  .card.tap { cursor:pointer; } .card.sel { border-color:var(--good); box-shadow:0 0 0 1px var(--good); }
   .tag { display:inline-block; font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--acc); margin-bottom:6px; }
   .big { font-size:22px; font-weight:700; margin:2px 0 6px; }
   .leg { padding:8px 0; border-top:1px solid var(--line); } .leg:first-of-type { border-top:0; }
@@ -76,6 +77,7 @@
 <section class="page" data-page="home" hidden>
 <div id="pick"></div>
 <div class="card" id="takeBox" hidden>
+  <div id="selInfo" style="margin-bottom:8px"></div>
   <div class="dim">Amount (paper money)</div>
   <div class="amt"><button id="minus" aria-label="Less">&minus;</button><input id="amt" type="number" inputmode="decimal" min="1" step="1"><button id="plus" aria-label="More">+</button></div>
   <div class="chips"><button class="chip" data-v="5">$5</button><button class="chip" data-v="10">$10</button><button class="chip" data-v="25">$25</button><button class="chip" data-v="50">$50</button></div>
@@ -218,9 +220,12 @@ function legHtml(l) {
   return `<div class="leg"><div class="row"><div><span class="side ${esc(l.side)}">${esc(l.side.toUpperCase())}</span> @ ${c(l.price)}</div></div>
     <div class="dim">${esc(l.title)} — ${esc(l.subtitle)}</div></div>`;
 }
+let selKey = null;
 function candHtml(p, best) {
-  return `<div class="card ${best ? 'pick' : ''}">
-    ${best ? '<span class="tag">Best bet right now</span>' : ''}
+  const k = keyOf(p), chosen = best ? !selKey : selKey === k;
+  return `<div class="card tap ${best ? 'pick' : ''} ${chosen ? 'sel' : ''}" data-key="${esc(k)}" data-best="${best ? 1 : 0}" role="button" tabindex="0">
+    ${best ? '<span class="tag">Best bet right now</span>' : '<span class="tag">Runner-up · tap to bet on this</span>'}
+    ${chosen && !best ? '<span class="tag" style="color:var(--good);margin-left:8px">Selected</span>' : ''}
     <div class="big">${p.type === 'pair' ? 'Two-leg lock' : 'Single bet'} · ${pct(p.ev)} net return</div>
     ${p.legs.map(legHtml).join('')}
     <div class="dim" style="margin-top:8px">${esc(p.reason)}</div>
@@ -378,6 +383,22 @@ $('bRun').onclick = async () => {
   if (!j.ok) { $('bMsg').textContent = j.error || 'Could not start'; $('bMsg').className = 'dim neg'; return; }
   btPoll();
 };
+
+function paintSel() {
+  const el = $('selInfo');
+  if (!cur) { el.innerHTML = ''; return; }
+  el.innerHTML = '<div class="row"><div><b>' + (selKey ? 'Your selection' : 'Best bet') + '</b> · ' + (cur.type === 'pair' ? 'Two-leg lock' : esc(cur.legs[0].side.toUpperCase()) + ' @ ' + c(cur.legs[0].price)) + '</div>'
+    + (selKey ? '<button class="btn2" id="selBack">Best bet</button>' : '') + '</div><div class="dim">' + esc(cur.legs[0].title) + ' — ' + esc(cur.legs[0].subtitle) + '</div>';
+  const b = $('selBack'); if (b) b.onclick = () => { selKey = null; $('msg').textContent = ''; refresh(); };
+}
+function pickCard(e) {
+  const card = e.target.closest('.card.tap'); if (!card) return;
+  if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+  selKey = card.dataset.best === '1' ? null : card.dataset.key;
+  $('msg').textContent = '';
+  refresh().then(() => { if (!$('takeBox').hidden) $('takeBox').scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+}
+['pick', 'top'].forEach(id => { $(id).addEventListener('click', pickCard); $(id).addEventListener('keydown', pickCard); });
 function setAmt(v) { $('amt').value = Math.max(1, Math.round(v * 100) / 100); updatePreview(); }
 $('amt').addEventListener('input', updatePreview);
 $('plus').onclick = () => setAmt(amountVal() + 5);
@@ -399,9 +420,6 @@ async function refresh() {
     const s = await (await fetch('/api/state')).json();
     $('sub').textContent = s.error ? `Scan error: ${s.error}`
       : `${s.scanned.toLocaleString()} markets scanned · ${s.eligible.toLocaleString()} tradable · ${s.lastScanAt ? new Date(s.lastScanAt).toLocaleTimeString() : ''}${s.mock ? ' · MOCK DATA' : ''}`;
-    $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
-      : '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
-    $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
     $('kBtn').hidden = $('navRisk').hidden = !s.kalshi || !s.kalshi.enabled;
     if (s.kalshi && !$('kPanel').dataset.init) {
       $('kPanel').dataset.init = 1;
@@ -410,14 +428,20 @@ async function refresh() {
       if (getPass() && (s.kalshi.connected || s.telegram.configured)) loadStatus();
     }
     cash = s.paper.cash;
-    $('realBtn').hidden = !(s.live && s.live.enabled && s.pick && s.pick.type === 'single');
-    cur = s.pick;
+    let chosen = selKey ? s.top.find(p => keyOf(p) === selKey) : null;
+    if (selKey && !chosen) { selKey = null; $('msg').textContent = 'The bet you selected is no longer on the list. Showing the best bet.'; }
+    cur = chosen || s.pick;
+    $('realBtn').hidden = !(s.live && s.live.enabled && cur && cur.type === 'single');
     $('takeBox').hidden = !cur;
     if (cur) {
       const k = keyOf(cur);
       if (k !== curKey) { curKey = k; $('msg').textContent = ''; setAmt(Math.max(1, Math.round(cur.stakeFrac * cash))); }
       updatePreview();
     } else curKey = null;
+    $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
+      : '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
+    $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
+    paintSel();
     syncPick();
     if (page === 'risk') loadLive();
     const p = s.paper;
@@ -551,7 +575,7 @@ function paintLive(j) {
     return '<div class="dim" style="padding:3px 0">' + new Date(o.ts).toLocaleTimeString() + ' · ' + esc(o.side.toUpperCase()) + ' ' + o.count + '× @ ' + o.limitCents + 'c · <b>' + res + '</b>' + (o.fills != null && !o.settled ? ' (' + o.fills + ' filled)' : '') + ' · ' + money(o.spend) + '</div>';
   }).join('');
 }
-async function loadLive() { const j = await jsonOf(await authFetch('/api/live/status')); if (j.ok) paintLive(j); }
+async function loadLive() { const j = await jsonOf(await authFetch('/api/live/status' + (selKey ? '?key=' + encodeURIComponent(selKey) : ''))); if (j.ok) paintLive(j); }
 $('lSave').onclick = async () => {
   const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value), maxOpenBets: Number($('lOpenN').value) }) }));
   say('lMsg', j.ok ? (j.settings.enabled ? 'Saved. Real orders are ON.' : 'Saved. Real orders are off.') : (j.error || 'Could not save'), j.ok ? 'pos' : 'neg');
