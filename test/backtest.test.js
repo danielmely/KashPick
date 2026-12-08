@@ -100,3 +100,38 @@ test('backtest job end to end: validates, loads history, reports results', async
     assert.equal(hits.candles, 1, 'cached: no new candle requests');
   } finally { child.kill(); srv.close(); }
 });
+
+test('quick check re-prices the top picks every few seconds without a full sweep', async () => {
+  const closeMs = Date.now() + 3 * 3600e3;
+  let ask = 0.44, sweeps = 0, quick = 0;
+  const mkt = (i, bid, ask) => ({ ticker: `KXQ-T${i}`, event_ticker: 'KXQ', title: 'Q?', yes_sub_title: `Above ${i}`, status: 'active', close_time: new Date(closeMs).toISOString(),
+    yes_bid_dollars: bid.toFixed(2), yes_ask_dollars: ask.toFixed(2), volume_24h_fp: '5000.00', open_interest_fp: '9000.00' });
+  const all = () => [mkt(1, .79, .81), mkt(2, .64, .66), mkt(3, ask - .02, ask), mkt(4, .37, .39), mkt(5, .24, .26)];
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x'); res.setHeader('content-type', 'application/json');
+    if (u.pathname.endsWith('/markets') && u.searchParams.get('tickers')) { quick++; const want = u.searchParams.get('tickers').split(','); return res.end(JSON.stringify({ markets: all().filter(m => want.includes(m.ticker)) })); }
+    if (u.pathname.endsWith('/markets')) { sweeps++; return res.end(JSON.stringify({ markets: all(), cursor: '' })); }
+    res.end('{}');
+  });
+  await new Promise(r => srv.listen(0, r));
+  const PORT = 5300 + Math.floor(Math.random() * 100);
+  const child = spawn(process.execPath, ['src/server.js'], { cwd: new URL('..', import.meta.url).pathname,
+    env: { ...process.env, PORT: String(PORT), DATA_DIR: fs.mkdtempSync(path.join(os.tmpdir(), 'qc-')), KALSHI_BASE: `http://localhost:${srv.address().port}/trade-api/v2`, SCAN_SECONDS: '600', CHECK_SECONDS: '1' } });
+  await new Promise((resolve, reject) => { child.stdout.on('data', d => String(d).includes('KashPick on') && resolve()); setTimeout(() => reject(new Error('start timeout')), 8000); });
+  const state = async () => (await fetch(`http://localhost:${PORT}/api/state`)).json();
+  try {
+    await new Promise(r => setTimeout(r, 800));
+    const s1 = await state();
+    const before = s1.top.find(c => c.legs[0].ticker === 'KXQ-T3');
+    assert.ok(before, 'rung 3 is a candidate at 44c');
+    assert.equal(sweeps, 1);
+    ask = 0.40; // the market moves; only a quick check can notice before the next 10-minute sweep
+    await new Promise(r => setTimeout(r, 2600));
+    const s2 = await state();
+    const after = s2.top.find(c => c.legs[0].ticker === 'KXQ-T3' && c.legs[0].side === 'yes');
+    assert.ok(after && Math.abs(after.legs[0].price - 0.40) < 1e-9, 'price updated to 40c');
+    assert.equal(sweeps, 1, 'no extra full sweep');
+    assert.ok(quick >= 2, 'quick checks ran');
+    assert.ok(s2.lastCheckAt > s1.lastCheckAt);
+  } finally { child.kill(); srv.close(); }
+});

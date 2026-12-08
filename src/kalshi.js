@@ -106,3 +106,10 @@ export async function fetchQuote(ticker) {
   const data = await getJson(`/markets/${encodeURIComponent(ticker)}`, {}, 2);
   return normalizeMarket(data.market || data);
 }
+
+// Fresh quotes for a handful of markets in one call (used by the 5-second re-check).
+export async function fetchMarketsByTickers(tickers) {
+  if (!tickers.length) return [];
+  const data = await getJson('/markets', { tickers: tickers.slice(0, 100).join(','), limit: 100 }, 2);
+  return (data.markets || []).map(m => normalizeMarket(m));
+}

@@ -220,7 +220,9 @@ function legHtml(l) {
   return `<div class="leg"><div class="row"><div><span class="side ${esc(l.side)}">${esc(l.side.toUpperCase())}</span> @ ${c(l.price)}</div></div>
     <div class="dim">${esc(l.title)} — ${esc(l.subtitle)}</div></div>`;
 }
-let selKey = null;
+let selKey = null, holdUntil = 0;
+const hold = () => { holdUntil = Date.now() + 900; };
+['pointerdown', 'pointerup', 'touchstart', 'touchend'].forEach(ev => document.addEventListener(ev, hold, { passive: true }));
 function candHtml(p, best) {
   const k = keyOf(p), chosen = best ? !selKey : selKey === k;
   return `<div class="card tap ${best ? 'pick' : ''} ${chosen ? 'sel' : ''}" data-key="${esc(k)}" data-best="${best ? 1 : 0}" role="button" tabindex="0">
@@ -419,7 +421,7 @@ async function refresh() {
   try {
     const s = await (await fetch('/api/state')).json();
     $('sub').textContent = s.error ? `Scan error: ${s.error}`
-      : `${s.scanned.toLocaleString()} markets scanned · ${s.eligible.toLocaleString()} tradable · ${s.lastScanAt ? new Date(s.lastScanAt).toLocaleTimeString() : ''}${s.mock ? ' · MOCK DATA' : ''}`;
+      : `${s.scanned.toLocaleString()} markets scanned · ${s.eligible.toLocaleString()} tradable · live · checked ${s.lastCheckAt || s.lastScanAt ? new Date(s.lastCheckAt || s.lastScanAt).toLocaleTimeString() : ''}${s.mock ? ' · MOCK DATA' : ''}`;
     $('kBtn').hidden = $('navRisk').hidden = !s.kalshi || !s.kalshi.enabled;
     if (s.kalshi && !$('kPanel').dataset.init) {
       $('kPanel').dataset.init = 1;
@@ -438,9 +440,9 @@ async function refresh() {
       if (k !== curKey) { curKey = k; $('msg').textContent = ''; setAmt(Math.max(1, Math.round(cur.stakeFrac * cash))); }
       updatePreview();
     } else curKey = null;
-    $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
+    if (Date.now() >= holdUntil) $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
       : '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
-    $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
+    if (Date.now() >= holdUntil) $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
     paintSel();
     syncPick();
     if (page === 'risk') loadLive();
@@ -608,7 +610,7 @@ $('mGo').onclick = async () => {
 
 if (location.hash === '#stats') location.hash = '#paper';
 window.addEventListener('hashchange', () => { if (location.hash.slice(1) !== page) go(location.hash.slice(1)); });
-go(location.hash.slice(1)); refresh(); setInterval(refresh, 30000);
+go(location.hash.slice(1)); refresh(); setInterval(refresh, 5000);
 </script>
 </body>
 </html>

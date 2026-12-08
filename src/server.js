@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchOpenMarkets, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
+import { fetchOpenMarkets, fetchMarketsByTickers, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
 import { scoreMarkets } from './scoring.js';
 import * as paper from './paper.js';
 import crypto from 'node:crypto';
@@ -14,13 +14,14 @@ import { loadSample, runBacktest } from './backtest.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
-const SCAN_MS = Number(process.env.SCAN_SECONDS || 300) * 1000;
+const SCAN_MS = Number(process.env.SCAN_SECONDS || 60) * 1000;   // full sweep of every open market
+const CHECK_MS = Number(process.env.CHECK_SECONDS || 5) * 1000;   // quick re-check of the markets that matter
 const MOCK = process.env.MOCK === '1';
 const PASSCODE = process.env.APP_PASSCODE || '';
 const ORDER_PATH = process.env.KALSHI_ORDER_PATH || '/portfolio/events/orders';
 let liveBusy = false;
 
-const state = { lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: null, top: [], error: null };
+const state = { lastCheckAt: null, lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: null, top: [], error: null };
 
 async function loadMarkets() {
   if (!MOCK) return fetchOpenMarkets();
@@ -99,19 +100,54 @@ async function settleLiveOrders() {
   if (c) for (const e of events) await tg.sendMessage(c.token, c.chatId, e.text);
 }
 
+let universe = new Map(), scanning = false, checking = false;
+
+function publish(res, now) {
+  Object.assign(state, { scanned: res.scanned, eligible: res.eligible, rejected: res.rejected, pick: res.pick, top: res.top, error: null, lastCheckAt: now });
+}
+
 async function scan() {
+  if (scanning) return;
+  scanning = true;
   try {
     const markets = await loadMarkets();
-    const res = scoreMarkets(markets, Date.now());
-    Object.assign(state, { lastScanAt: Date.now(), scanned: res.scanned, eligible: res.eligible, rejected: res.rejected, pick: res.pick, top: res.top, error: null });
-    let ledger = paper.autoLog(res.pick);
-    await maybeAlert(res.pick);
+    universe = new Map(markets.map(m => [m.ticker, m]));
+    const now = Date.now();
+    publish(scoreMarkets(markets, now), now);
+    state.lastScanAt = now;
+    const ledger = paper.autoLog(state.pick);
+    await maybeAlert(state.pick);
     await settleLiveOrders().catch(e => console.error('live settle failed:', e.message));
     if (!MOCK) await paper.settleOpen(fetchMarket, ledger);
   } catch (e) {
     state.error = e.message;
     console.error('scan failed:', e.message);
   }
+  scanning = false;
+}
+
+// Every few seconds: refresh quotes for the markets in the current top picks' events (ladder neighbours included),
+// re-score everything with those fresh prices, and alert/log if a better bet appeared. One small request, not a full sweep.
+async function quickCheck() {
+  if (scanning || checking || !universe.size || !state.top.length) return;
+  checking = true;
+  try {
+    const events = new Set(state.top.flatMap(c => c.legs.map(l => universe.get(l.ticker)?.eventTicker)).filter(Boolean));
+    const hot = [...universe.values()].filter(m => events.has(m.eventTicker)).slice(0, 100);
+    const fresh = MOCK ? hot.map(m => ({ ...m })) : await fetchMarketsByTickers(hot.map(m => m.ticker));
+    for (const f of fresh) {
+      const old = universe.get(f.ticker);
+      if (!old || !f.yesBid || !f.yesAsk) continue;
+      universe.set(f.ticker, { ...old, yesBid: f.yesBid, yesAsk: f.yesAsk, noBid: f.noBid, noAsk: f.noAsk, vol24: f.vol24 || old.vol24, oi: f.oi || old.oi, status: f.status || old.status });
+    }
+    const now = Date.now();
+    publish(scoreMarkets([...universe.values()], now), now);
+    paper.autoLog(state.pick);
+    await maybeAlert(state.pick);
+  } catch (e) {
+    console.error('quick check failed:', e.message); // keep the last good picks; the next check or sweep retries
+  }
+  checking = false;
 }
 
 const json = (res, obj) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
@@ -348,3 +384,4 @@ http.createServer(async (req, res) => {
 
 scan();
 setInterval(scan, SCAN_MS);
+setInterval(quickCheck, CHECK_MS);
