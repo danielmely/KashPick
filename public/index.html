@@ -16,7 +16,7 @@
   .big { font-size:22px; font-weight:700; margin:2px 0 6px; }
   .leg { padding:8px 0; border-top:1px solid var(--line); } .leg:first-of-type { border-top:0; }
   .side { font-weight:700; } .yes { color:var(--good); } .no { color:var(--bad); }
-  .row { display:flex; justify-content:space-between; gap:12px; } .dim { color:var(--dim); font-size:13px; }
+  .row { display:flex; justify-content:space-between; gap:12px; min-width:0; } .row > * { min-width:0; } .card { overflow-wrap:anywhere; } .dim { color:var(--dim); font-size:13px; }
   .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; }
   .stats b { display:block; font-size:18px; } .pos { color:var(--good); } .neg { color:var(--bad); }
   .empty { color:var(--dim); text-align:center; padding:18px 0; }
@@ -485,6 +485,7 @@ async function refresh() {
   try {
     const s = await (await fetch('/api/state')).json();
     $('sub').textContent = s.error ? `Scan error: ${s.error}`
+      : !s.lastScanAt ? 'Starting up: the first scan of all markets takes a minute or two…'
       : `${s.scanned.toLocaleString()} markets scanned · ${s.eligible.toLocaleString()} tradable · live · checked ${s.lastCheckAt || s.lastScanAt ? new Date(s.lastCheckAt || s.lastScanAt).toLocaleTimeString() : ''}${s.mock ? ' · MOCK DATA' : ''}`;
     $('kBtn').hidden = $('navRisk').hidden = !s.kalshi || !s.kalshi.enabled;
     if (s.kalshi && !$('kPanel').dataset.init) {
@@ -506,6 +507,7 @@ async function refresh() {
       updatePreview();
     } else curKey = null;
     if (Date.now() >= holdUntil) $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
+      : !s.lastScanAt ? '<div class="card empty">Scanning every open market…<br>The first scan after a restart takes a minute or two.</div>'
       : '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
     if (Date.now() >= holdUntil) $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
     paintSel();
