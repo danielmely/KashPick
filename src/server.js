@@ -52,6 +52,15 @@ async function maybeAlert(pick) {
   else console.error('telegram alert failed:', r.error);
 }
 
+async function settleLiveOrders() {
+  const l = live.load();
+  if (!l.orders.some(live.isOpen)) return;
+  const events = await live.settleLive(l, fetchMarket);
+  live.save(l);
+  const c = tgCreds();
+  if (c) for (const e of events) await tg.sendMessage(c.token, c.chatId, e.text);
+}
+
 async function scan() {
   try {
     const markets = await loadMarkets();
@@ -59,6 +68,7 @@ async function scan() {
     Object.assign(state, { lastScanAt: Date.now(), scanned: res.scanned, eligible: res.eligible, rejected: res.rejected, pick: res.pick, top: res.top, error: null });
     let ledger = paper.autoLog(res.pick);
     await maybeAlert(res.pick);
+    await settleLiveOrders().catch(e => console.error('live settle failed:', e.message));
     if (!MOCK) await paper.settleOpen(fetchMarket, ledger);
   } catch (e) {
     state.error = e.message;
@@ -195,8 +205,9 @@ http.createServer(async (req, res) => {
   if (url.pathname === '/api/live/status' && req.method === 'GET') {
     if (!authCheck(req, res, { required: true })) return;
     const l = live.load();
-    return send(res, 200, { ok: true, settings: l.settings, limits: live.LIMITS, spentToday: live.spentToday(l),
-      orders: l.orders.slice(-10).reverse().map(o => ({ ts: o.ts, ticker: o.ticker, side: o.side, count: o.count, limitCents: o.limitCents, status: o.status, fills: o.fills ?? null, spend: o.spend, error: o.error || null })) });
+    const { openTickers, ...risk } = live.riskStatus(l);
+    return send(res, 200, { ok: true, settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
+      orders: l.orders.slice(-10).reverse().map(o => ({ ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, count: o.count, limitCents: o.limitCents, status: o.status, fills: o.fills ?? null, spend: o.spend, pnl: o.pnl ?? null, settled: Boolean(o.settled), error: o.error || null })) });
   }
   if (url.pathname === '/api/live/settings' && req.method === 'POST') {
     if (!authCheck(req, res, { required: true })) return;
@@ -206,6 +217,7 @@ http.createServer(async (req, res) => {
       const v = live.validateSettings(b, l.settings);
       if (v.error) return send(res, 400, { ok: false, error: v.error });
       if (v.settings.enabled && !l.settings.enabled && !vault.meta().connected) return send(res, 400, { ok: false, error: 'Connect your Kalshi key first' });
+      if (v.settings.enabled && !l.settings.enabled) { l.pausedReason = null; l.streakResetAt = Date.now(); }
       l.settings = v.settings; live.save(l);
       return send(res, 200, { ok: true, settings: l.settings, spentToday: live.spentToday(l) });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
@@ -227,12 +239,12 @@ http.createServer(async (req, res) => {
       try { bal = await getBalance(creds.keyId, key); } catch { return send(res, 502, { ok: false, error: 'Could not read your Kalshi balance. Nothing was ordered.' }); }
 
       const ledger = live.load();
-      const plan = live.planOrder({ pick: cand, amount: Number(b.amount), quote, settings: ledger.settings, spent: live.spentToday(ledger), balance: bal.balance });
+      const plan = live.planOrder({ pick: cand, amount: Number(b.amount), quote, settings: ledger.settings, spent: live.spentToday(ledger), balance: bal.balance, risk: live.riskStatus(ledger) });
       if (!plan.ok) return send(res, 400, { ok: false, error: plan.error });
 
       // Write the intent to disk BEFORE calling Kalshi, so a crash can never lose track of an order. Spend is the full amount until we know better.
       const clientOrderId = crypto.randomUUID();
-      const rec = { id: clientOrderId, ts: Date.now(), ...plan.order, status: 'pending', spend: plan.order.notional };
+      const rec = { id: clientOrderId, ts: Date.now(), ...plan.order, closeTs: quote.closeTs, label: `${cand.legs[0].title} — ${cand.legs[0].subtitle}`.slice(0, 160), status: 'pending', spend: plan.order.notional };
       ledger.orders.push(rec); live.save(ledger);
       try {
         Object.assign(rec, live.summarizeResponse(await authedPost(creds.keyId, key, ORDER_PATH, live.orderBody(plan.order, clientOrderId)), plan.order));

@@ -22,6 +22,9 @@
   .amt { display:flex; align-items:center; gap:8px; margin:8px 0; }
   .amt input { flex:1; min-width:0; background:var(--bg); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:12px; font-size:22px; font-weight:700; text-align:center; }
   .amt button, .chip { background:var(--bg); color:var(--txt); border:1px solid var(--line); border-radius:10px; font-size:20px; width:48px; height:48px; }
+  .calc input { width:100%; min-width:0; background:var(--bg); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:10px; font-size:18px; font-weight:700; text-align:center; }
+  .calc .g { display:grid; grid-template-columns:1fr 1fr 1fr; gap:8px; margin:8px 0; } .calc label { font-size:12px; color:var(--dim); display:block; margin-bottom:4px; }
+  .calc .r { display:flex; justify-content:space-between; padding:6px 0; border-top:1px solid var(--line); font-size:15px; } .calc .pos { color:#3ddc84; } .calc .neg { color:#ff6b6b; }
   .chips { display:flex; gap:8px; margin-bottom:8px; } .chip { flex:1; width:auto; height:36px; font-size:14px; }
   .take { width:100%; background:var(--acc); color:#1a1200; border:0; border-radius:12px; font-size:18px; font-weight:800; padding:14px; margin-top:6px; }
   .take:disabled { opacity:.4; }
@@ -39,6 +42,10 @@
   .mrow { padding:6px 0; border-top:1px solid var(--line); } .mrow:first-of-type { border-top:0; }
   .danger { background:var(--bad); color:#fff; border:0; border-radius:12px; font-size:17px; font-weight:800; padding:14px; width:100%; margin-top:10px; }
   .danger:disabled { opacity:.5; }
+  .riskbox { border:1px solid var(--line); border-radius:10px; padding:10px; margin:10px 0; }
+  .rk { display:flex; justify-content:space-between; gap:10px; padding:3px 0; font-size:14px; }
+  .badge { display:inline-block; font-size:12px; font-weight:700; padding:3px 9px; border-radius:20px; margin-bottom:6px; }
+  .badge.ok { background:rgba(61,220,151,.15); color:var(--good); } .badge.bad { background:rgba(255,107,107,.15); color:var(--bad); } .badge.off { background:var(--bg); color:var(--dim); }
   h3.sec { font-size:15px; margin:16px 0 8px; } h3.sec:first-of-type { margin-top:4px; }
   .warn { color:var(--dim); font-size:12px; margin-top:16px; }
 </style>
@@ -91,15 +98,34 @@
 
   <h3 class="sec">Real orders</h3>
   <div class="dim">Off by default. Single bets only, one tap at a time, always with a confirmation. Two-leg locks stay paper-only. Needs your Kalshi key connected above.</div>
+  <div class="riskbox" id="lRisk"></div>
   <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="lOn"> Allow real orders</label>
   <div class="dim" style="margin-top:8px">Max per order ($)</div>
   <input class="field" id="lPer" type="number" inputmode="decimal" min="1" max="100" step="1">
   <div class="dim">Max per day ($)</div>
   <input class="field" id="lDay" type="number" inputmode="decimal" min="1" max="500" step="1">
+  <div class="dim">Stop for the day after losing ($)</div>
+  <input class="field" id="lLoss" type="number" inputmode="decimal" min="1" max="500" step="1">
+  <div class="dim">Max open exposure ($) &mdash; total at risk in unsettled orders</div>
+  <input class="field" id="lOpen" type="number" inputmode="decimal" min="1" max="1000" step="1">
+  <div class="dim">Max per order as % of your Kalshi balance</div>
+  <input class="field" id="lPct" type="number" inputmode="decimal" min="1" max="25" step="1">
+  <div class="dim">Switch real orders off after this many losses in a row</div>
+  <input class="field" id="lStreak" type="number" inputmode="numeric" min="1" max="10" step="1">
   <button class="btn2" id="lSave">Save</button>
-  <div class="dim" id="lSpent" style="margin-top:8px"></div>
   <div id="lOrders"></div>
   <div class="dim" id="lMsg" style="margin-top:8px"></div>
+</div>
+<div class="card calc" id="calcCard">
+  <div style="font-weight:700">Profit calculator</div>
+  <div class="g">
+    <div><label>Price (cents)</label><input id="cPrice" type="number" inputmode="decimal" min="1" max="99" step="1" placeholder="44"></div>
+    <div><label>Amount ($)</label><input id="cAmt" type="number" inputmode="decimal" min="1" step="1" placeholder="10"></div>
+    <div><label>Your win chance %</label><input id="cProb" type="number" inputmode="decimal" min="1" max="99" step="1" placeholder="50"></div>
+  </div>
+  <button class="chip" id="cUse" style="width:100%">Use current pick</button>
+  <div id="cOut" style="margin-top:8px"></div>
+  <div class="dim" style="margin-top:6px">Fee is estimated at 0.07 &times; price &times; (1 &minus; price) per contract; Kalshi rounds fees per order, so real fills can differ by a cent or two.</div>
 </div>
 <div id="pick"></div>
 <div class="card" id="takeBox" hidden>
@@ -166,6 +192,35 @@ function updatePreview() {
   $('preview').textContent = text;
   $('takeBtn').disabled = !ok;
 }
+
+function calcProfit(priceC, amount, probPct) {
+  const p = priceC / 100;
+  if (!(p > 0 && p < 1) || !(amount >= 1)) return null;
+  const f = 0.07 * p * (1 - p), per = p + f, n = Math.floor(amount / per);
+  if (n < 1) return { n: 0, per };
+  const cost = n * per, win = n - cost, be = per;
+  const q = probPct > 0 && probPct < 100 ? probPct / 100 : null;
+  return { n, per, cost, fees: n * f, win, roi: win / cost, be, ev: q == null ? null : q * win - (1 - q) * cost, q };
+}
+function paintCalc() {
+  const r = calcProfit(parseFloat($('cPrice').value), parseFloat($('cAmt').value), parseFloat($('cProb').value));
+  const out = $('cOut');
+  if (!r) { out.innerHTML = '<div class="dim">Enter a price in cents and an amount of at least $1.</div>'; return; }
+  if (!r.n) { out.innerHTML = '<div class="dim">Need at least ' + money(r.per) + ' for one contract.</div>'; return; }
+  const row = (k, v, c) => '<div class="r"><span>' + k + '</span><b class="' + (c || '') + '">' + v + '</b></div>';
+  out.innerHTML = row('Contracts', r.n) + row('Cost (incl. fees ' + money(r.fees) + ')', money(r.cost))
+    + row('If you win', '+' + money(r.win) + ' (' + (r.roi * 100).toFixed(0) + '%)', 'pos') + row('If you lose', '-' + money(r.cost), 'neg')
+    + row('Break-even chance', (r.be * 100).toFixed(1) + '%')
+    + (r.ev == null ? '' : row('Expected profit at ' + (r.q * 100).toFixed(0) + '%', (r.ev >= 0 ? '+' : '-') + money(Math.abs(r.ev)), r.ev >= 0 ? 'pos' : 'neg'));
+}
+['cPrice', 'cAmt', 'cProb'].forEach(id => $(id).addEventListener('input', paintCalc));
+$('cUse').onclick = () => {
+  if (!cur || cur.type !== 'single') { $('cOut').innerHTML = '<div class="dim">No single pick to use right now.</div>'; return; }
+  const l = cur.legs[0];
+  $('cPrice').value = Math.round(l.price * 100); $('cAmt').value = amountVal() || 10;
+  $('cProb').value = Math.round((cur.estProb || 0) * 100) || ''; paintCalc();
+};
+paintCalc();
 function setAmt(v) { $('amt').value = Math.max(1, Math.round(v * 100) / 100); updatePreview(); }
 $('amt').addEventListener('input', updatePreview);
 $('plus').onclick = () => setAmt(amountVal() + 5);
@@ -298,13 +353,27 @@ $('tDisc').onclick = async () => {
 
 // ---- Real orders ----
 function paintLive(j) {
-  $('lOn').checked = j.settings.enabled; $('lPer').value = j.settings.perTrade; $('lDay').value = j.settings.daily;
-  $('lSpent').textContent = 'Spent today: ' + money(j.spentToday) + ' of ' + money(j.settings.daily);
-  $('lOrders').innerHTML = j.orders.slice(0, 5).map(o => '<div class="dim" style="padding:3px 0">' + new Date(o.ts).toLocaleTimeString() + ' · ' + esc(o.side.toUpperCase()) + ' ' + o.count + '× @ ' + o.limitCents + 'c · <b>' + esc(o.status) + '</b>' + (o.fills != null ? ' (' + o.fills + ' filled)' : '') + ' · ' + money(o.spend) + '</div>').join('');
+  const st = j.settings, r = j.risk;
+  $('lOn').checked = st.enabled; $('lPer').value = st.perTrade; $('lDay').value = st.daily;
+  $('lLoss').value = st.maxDailyLoss; $('lOpen').value = st.maxOpen; $('lPct').value = st.maxPctBalance; $('lStreak').value = st.streakLimit;
+  const signed = x => (x < 0 ? '-' : '+') + money(Math.abs(x));
+  let badge = '<span class="badge off">Real orders off</span>';
+  if (r.blocked) badge = '<span class="badge bad">Blocked</span><div class="dim" style="margin-bottom:6px">' + esc(r.blocked) + '</div>';
+  else if (!st.enabled && j.pausedReason === 'streak') badge = '<span class="badge bad">Paused after a losing streak</span><div class="dim" style="margin-bottom:6px">Tick Allow real orders and Save to resume.</div>';
+  else if (st.enabled) badge = '<span class="badge ok">All clear</span>';
+  $('lRisk').innerHTML = badge
+    + '<div class="rk"><span class="dim">Spent today</span><span>' + money(r.spentToday) + ' of ' + money(st.daily) + '</span></div>'
+    + '<div class="rk"><span class="dim">Profit / loss today</span><span class="' + (r.realizedToday < 0 ? 'neg' : r.realizedToday > 0 ? 'pos' : '') + '">' + signed(r.realizedToday) + '</span></div>'
+    + '<div class="rk"><span class="dim">Open exposure</span><span>' + money(r.openExposure) + ' of ' + money(st.maxOpen) + '</span></div>'
+    + '<div class="rk"><span class="dim">Losing streak</span><span>' + r.streak + ' of ' + st.streakLimit + '</span></div>';
+  $('lOrders').innerHTML = j.orders.slice(0, 6).map(o => {
+    const res = o.settled ? (o.pnl == null ? 'settled' : (o.pnl >= 0 ? '<span class="pos">won ' + signed(o.pnl) + '</span>' : '<span class="neg">lost ' + signed(o.pnl) + '</span>')) : esc(o.status);
+    return '<div class="dim" style="padding:3px 0">' + new Date(o.ts).toLocaleTimeString() + ' · ' + esc(o.side.toUpperCase()) + ' ' + o.count + '× @ ' + o.limitCents + 'c · <b>' + res + '</b>' + (o.fills != null && !o.settled ? ' (' + o.fills + ' filled)' : '') + ' · ' + money(o.spend) + '</div>';
+  }).join('');
 }
 async function loadLive() { const j = await jsonOf(await authFetch('/api/live/status')); if (j.ok) paintLive(j); }
 $('lSave').onclick = async () => {
-  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value) }) }));
+  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value) }) }));
   say('lMsg', j.ok ? (j.settings.enabled ? 'Saved. Real orders are ON.' : 'Saved. Real orders are off.') : (j.error || 'Could not save'), j.ok ? 'pos' : 'neg');
   await loadLive(); if (j.ok) await refresh();
 };

@@ -3,43 +3,104 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fee } from './scoring.js';
 
-export const LIMITS = { perTradeHard: 100, dailyHard: 500, slip: 0.02, minCloseMin: 10 };
-export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20 };
+export const LIMITS = { perTradeHard: 100, dailyHard: 500, lossHard: 500, openHard: 1000, pctMin: 1, pctMax: 25, streakMax: 10, slip: 0.02, minCloseMin: 10 };
+export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3 };
 const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'live.json');
 
 export function load() {
   let j = {};
   try { j = JSON.parse(fs.readFileSync(FILE(), 'utf8')); } catch { /* first run */ }
-  return { settings: { ...DEFAULTS, ...(j.settings || {}) }, orders: j.orders || [] };
+  return { settings: { ...DEFAULTS, ...(j.settings || {}) }, orders: j.orders || [], notified: j.notified || {}, pausedReason: j.pausedReason || null, streakResetAt: j.streakResetAt || 0 };
 }
 export function save(l) {
   fs.mkdirSync(path.dirname(FILE()), { recursive: true });
-  fs.writeFileSync(FILE(), JSON.stringify(l), { mode: 0o600 });
+  fs.writeFileSync(FILE(), JSON.stringify({ settings: l.settings, orders: l.orders, notified: l.notified, pausedReason: l.pausedReason, streakResetAt: l.streakResetAt }), { mode: 0o600 });
 }
 
-const etDay = ts => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(ts));
+export const etDay = ts => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(new Date(ts));
 
 // What counts against today's cap: what was actually spent, or the full amount if we cannot tell.
 export const spentToday = (l, now = Date.now()) =>
   l.orders.filter(o => etDay(o.ts) === etDay(now)).reduce((s, o) => s + (o.spend ?? 0), 0);
 
+const FIELDS = [
+  // key, min, max, label, integer
+  ['perTrade', 1, LIMITS.perTradeHard, 'Per-order limit', false, '$'],
+  ['daily', 1, LIMITS.dailyHard, 'Daily limit', false, '$'],
+  ['maxDailyLoss', 1, LIMITS.lossHard, 'Daily loss limit', false, '$'],
+  ['maxOpen', 1, LIMITS.openHard, 'Open exposure limit', false, '$'],
+  ['maxPctBalance', LIMITS.pctMin, LIMITS.pctMax, 'Balance percentage', false, '%'],
+  ['streakLimit', 1, LIMITS.streakMax, 'Losing streak limit', true, ''],
+];
+
 export function validateSettings(inp, cur) {
   const out = { ...cur };
   if (typeof inp.enabled === 'boolean') out.enabled = inp.enabled;
-  for (const [k, hard, label] of [['perTrade', LIMITS.perTradeHard, 'Per-trade limit'], ['daily', LIMITS.dailyHard, 'Daily limit']]) {
+  for (const [k, min, max, label, integer, unit] of FIELDS) {
     if (inp[k] === undefined) continue;
     const v = Number(inp[k]);
-    if (!Number.isFinite(v) || v < 1 || v > hard) return { error: `${label} must be between $1 and $${hard}` };
+    if (!Number.isFinite(v) || v < min || v > max || (integer && !Number.isInteger(v))) {
+      return { error: unit === '$' ? `${label} must be between $${min} and $${max}` : unit === '%' ? `${label} must be between ${min}% and ${max}%` : `${label} must be a whole number from ${min} to ${max}` };
+    }
     out[k] = Math.round(v * 100) / 100;
   }
-  if (out.perTrade > out.daily) return { error: 'Per-trade limit cannot be higher than the daily limit' };
+  if (out.perTrade > out.daily) return { error: 'Per-order limit cannot be higher than the daily limit' };
+  if (out.perTrade > out.maxOpen) return { error: 'Open exposure limit cannot be lower than the per-order limit' };
   return { settings: out };
 }
 
+// ---- risk state, derived from the order log ----
+export const isOpen = o => !o.settled && ['filled', 'partial', 'submitted', 'unknown'].includes(o.status);
+
+export function riskStatus(l, now = Date.now()) {
+  const today = etDay(now);
+  const realized = l.orders.filter(o => o.settled && o.pnl != null && etDay(o.settledAt) === today).reduce((t, o) => t + o.pnl, 0);
+  const open = l.orders.filter(isOpen);
+  const settled = l.orders.filter(o => o.settled && o.pnl != null && o.settledAt > (l.streakResetAt || 0)).sort((a, b) => b.settledAt - a.settledAt);
+  let streak = 0;
+  for (const o of settled) { if (o.pnl < 0) streak++; else break; }
+  const r = {
+    spentToday: spentToday(l, now),
+    openExposure: Math.round(open.reduce((t, o) => t + (o.spend || 0), 0) * 100) / 100,
+    openTickers: new Set(open.map(o => o.ticker)),
+    realizedToday: Math.round(realized * 100) / 100,
+    dailyLoss: Math.max(0, -Math.round(realized * 100) / 100),
+    streak,
+  };
+  r.blocked = r.dailyLoss >= l.settings.maxDailyLoss ? `Daily loss limit reached (lost $${r.dailyLoss.toFixed(2)} today). Orders resume tomorrow.`
+    : streak >= l.settings.streakLimit ? `Paused after ${streak} losses in a row. Turn real orders back on to continue.` : null;
+  return r;
+}
+
+// Settle open real orders whose markets have resolved; returns events to notify about.
+export async function settleLive(l, fetchMarket, now = Date.now()) {
+  for (const o of l.orders.filter(isOpen)) {
+    if (!o.closeTs || now < o.closeTs) continue;
+    let m;
+    try { m = await fetchMarket(o.ticker); } catch { continue; }
+    if (!['settled', 'finalized'].includes(m.status) || !['yes', 'no'].includes(m.result)) continue;
+    o.settled = true; o.settledAt = now; o.result = m.result;
+    o.pnl = Number.isFinite(o.fills) && o.fills > 0 ? Math.round(((m.result === o.side ? o.fills : 0) - o.spend) * 100) / 100 : null;
+  }
+  const events = [];
+  const r = riskStatus(l, now);
+  if (l.settings.enabled && r.streak >= l.settings.streakLimit) {
+    l.settings.enabled = false; l.pausedReason = 'streak';
+    events.push({ kind: 'streak', text: `🛑 KashPick switched real orders off after ${r.streak} losses in a row. Turn them back on under Connections when you are ready.` });
+  }
+  if (r.dailyLoss >= l.settings.maxDailyLoss && l.notified.dailyLoss !== etDay(now)) {
+    l.notified.dailyLoss = etDay(now);
+    events.push({ kind: 'dailyLoss', text: `🛑 KashPick daily loss limit reached (−$${r.dailyLoss.toFixed(2)}). No more real orders today.` });
+  }
+  return events;
+}
+
 // Decide whether to place this order, using a FRESH quote and balance. Returns { ok, error } or { ok, order }.
-export function planOrder({ pick, amount, quote, settings, spent, balance, now = Date.now() }) {
+export function planOrder({ pick, amount, quote, settings, spent, balance, risk = { dailyLoss: 0, streak: 0, openExposure: 0, openTickers: new Set() }, now = Date.now() }) {
   if (!settings.enabled) return { ok: false, error: 'Real orders are switched off' };
   if (!pick || pick.type !== 'single' || pick.legs.length !== 1) return { ok: false, error: 'Only single bets can be placed for real. Two-leg locks stay paper-only.' };
+  if (risk.dailyLoss >= settings.maxDailyLoss) return { ok: false, error: `Daily loss limit reached (lost $${risk.dailyLoss.toFixed(2)} today, limit $${settings.maxDailyLoss.toFixed(2)}). Orders resume tomorrow.` };
+  if (risk.streak >= settings.streakLimit) return { ok: false, error: `Paused after ${risk.streak} losses in a row. Turn real orders back on to continue.` };
   if (!Number.isFinite(amount) || amount < 1) return { ok: false, error: 'Enter at least $1' };
   if (amount > settings.perTrade + 1e-9) return { ok: false, error: `Over your per-trade limit of $${settings.perTrade.toFixed(2)}` };
 
@@ -66,7 +127,15 @@ export function planOrder({ pick, amount, quote, settings, spent, balance, now =
   if (spent + notional > settings.daily + 1e-9) {
     return { ok: false, error: `Daily limit: $${spent.toFixed(2)} of $${settings.daily.toFixed(2)} already used today` };
   }
-  if (balance !== undefined && notional > balance + 1e-9) return { ok: false, error: `Not enough Kalshi balance ($${balance.toFixed(2)})` };
+  if (risk.openTickers.has(leg.ticker)) return { ok: false, error: 'You already have an open real order on this market' };
+  if (risk.openExposure + notional > settings.maxOpen + 1e-9) {
+    return { ok: false, error: `Open exposure limit: $${risk.openExposure.toFixed(2)} of $${settings.maxOpen.toFixed(2)} is already at risk` };
+  }
+  if (balance !== undefined) {
+    if (notional > balance + 1e-9) return { ok: false, error: `Not enough Kalshi balance ($${balance.toFixed(2)})` };
+    const cap = Math.round(balance * settings.maxPctBalance) / 100;
+    if (notional > cap + 1e-9) return { ok: false, error: `Over your ${settings.maxPctBalance}% of balance limit ($${cap.toFixed(2)} on a $${balance.toFixed(2)} balance)` };
+  }
 
   return { ok: true, order: { ticker: leg.ticker, side: leg.side, count, limitCents, notional } };
 }

@@ -186,11 +186,17 @@ test('live orders end to end', async () => {
     const spent = (await call('/api/live/status')).json.spentToday;
     assert.ok(spent > 4.4 && spent < 4.7, 'spent ' + spent);
 
+    const clearOpen = () => {
+      const f = path.join(dir, 'live.json'); const j = JSON.parse(fs.readFileSync(f, 'utf8'));
+      for (const o of j.orders) if (live.isOpen(o)) { o.settled = true; o.settledAt = Date.now(); o.pnl = 0; }
+      fs.writeFileSync(f, JSON.stringify(j));
+    };
     // daily cap: second $5 order would pass $8
     const second = await order();
     assert.equal(second.status, 400);
     assert.match(second.json.error, /Daily limit/);
 
+    clearOpen();
     // an ambiguous failure (500) stays counted against the day
     await call('/api/live/settings', { method: 'POST', body: { perTrade: 3, daily: 100 } });
     fake.f.orderMode = 'crash';
@@ -200,6 +206,7 @@ test('live orders end to end', async () => {
     assert.match(unk.json.error, /Check Kalshi before trying again/);
     assert.ok((await call('/api/live/status')).json.spentToday > before + 2.5);
 
+    clearOpen();
     // two simultaneous taps place at most one order
     fake.f.orderMode = 'fill'; fake.f.delayMs = 400; fake.f.orders.length = 0;
     const [a, b] = await Promise.all([order({ amount: 3 }), order({ amount: 3 })]);
@@ -217,4 +224,88 @@ test('live orders end to end', async () => {
     assert.equal((await order({ amount: 3 })).status, 400);
     assert.equal(fake.f.posts, posts);
   } finally { app.kill(); fake.srv.close(); }
+});
+
+// ---------- risk management ----------
+const L = (o = {}) => ({ settings: { ...live.DEFAULTS, enabled: true }, orders: [], notified: {}, pausedReason: null, streakResetAt: 0, ...o });
+const settledOrder = (pnl, at, extra = {}) => ({ ticker: 'X' + at, side: 'yes', status: 'filled', fills: 10, spend: 4.5, settled: true, settledAt: at, pnl, ts: at, ...extra });
+const openOrder = (ticker, spend = 4.5) => ({ ticker, side: 'yes', status: 'filled', fills: 10, spend, ts: NOW });
+
+test('riskStatus: today P/L, open exposure, streak, and block reasons', () => {
+  const l = L({ orders: [
+    settledOrder(5, NOW - 5 * 3600e3), settledOrder(-4, NOW - 3 * 3600e3), settledOrder(-4, NOW - 2 * 3600e3),
+    settledOrder(-9, Date.UTC(2026, 11, 7, 12)),          // yesterday: not today's P/L, still part of the streak
+    openOrder('OPEN-1', 3), openOrder('OPEN-2', 2.5), { ...openOrder('UNFILLED'), status: 'unfilled', spend: 0 },
+    { ...openOrder('REJ'), status: 'rejected', spend: 0 },
+  ] });
+  const r = live.riskStatus(l, NOW);
+  assert.equal(r.realizedToday, -3);
+  assert.equal(r.dailyLoss, 3);
+  assert.equal(r.openExposure, 5.5);
+  assert.deepEqual([...r.openTickers].sort(), ['OPEN-1', 'OPEN-2']);
+  assert.equal(r.streak, 2, 'two newest losses, stopped by the win');
+  assert.equal(r.blocked, null);
+  assert.match(live.riskStatus(L({ settings: { ...live.DEFAULTS, maxDailyLoss: 3 }, orders: l.orders }), NOW).blocked, /Daily loss limit/);
+  assert.match(live.riskStatus(L({ settings: { ...live.DEFAULTS, streakLimit: 2 }, orders: l.orders }), NOW).blocked, /2 losses in a row/);
+  assert.equal(live.riskStatus(L({ orders: l.orders, streakResetAt: NOW - 150 * 60e3 }), NOW).streak, 1, 're-arming resets the streak');
+});
+
+test('planOrder: risk refusals', () => {
+  const risk = (o = {}) => ({ dailyLoss: 0, streak: 0, openExposure: 0, openTickers: new Set(), ...o });
+  const plan = (o = {}) => live.planOrder({ pick: pick(), amount: 5, quote: quote(), settings: { ...live.DEFAULTS, enabled: true, perTrade: 5, daily: 20 }, spent: 0, balance: 100, now: NOW, ...o });
+  assert.match(err(plan({ risk: risk({ dailyLoss: 10 }) })), /Daily loss limit reached/);
+  assert.match(err(plan({ risk: risk({ streak: 3 }) })), /3 losses in a row/);
+  assert.match(err(plan({ risk: risk({ openTickers: new Set(['T1']) }) })), /already have an open real order on this market/);
+  assert.match(err(plan({ risk: risk({ openExposure: 12 }) })), /Open exposure limit/);
+  assert.ok(plan({ risk: risk({ openExposure: 10 }) }).ok, 'exactly at the open limit is allowed');
+  assert.match(err(plan({ balance: 30 })), /Over your 10% of balance limit \(\$3\.00 on a \$30\.00 balance\)/);
+  assert.ok(plan({ balance: 50 }).ok);
+});
+
+test('settleLive: books wins and losses, ignores unresolved markets, never touches unfilled orders', async () => {
+  const l = L({ orders: [
+    { ...openOrder('WIN'), closeTs: NOW - 60e3, spend: 4.58 },
+    { ...openOrder('LOSE'), closeTs: NOW - 60e3, spend: 4.58 },
+    { ...openOrder('PENDING'), closeTs: NOW - 60e3 },
+    { ...openOrder('FUTURE'), closeTs: NOW + 3600e3 },
+    { ticker: 'UNKNOWN', side: 'yes', status: 'unknown', spend: 3, closeTs: NOW - 60e3, ts: NOW },
+    { ticker: 'NOFILL', side: 'yes', status: 'unfilled', spend: 0, closeTs: NOW - 60e3, ts: NOW },
+  ] });
+  const results = { WIN: 'yes', LOSE: 'no', UNKNOWN: 'no', NOFILL: 'no' };
+  const asked = [];
+  const events = await live.settleLive(l, async t => { asked.push(t); return results[t] ? { status: 'settled', result: results[t] } : { status: 'active', result: '' }; }, NOW);
+  const by = t => l.orders.find(o => o.ticker === t);
+  assert.equal(by('WIN').pnl, 5.42);            // 10 contracts pay $10 for $4.58
+  assert.equal(by('LOSE').pnl, -4.58);
+  assert.equal(by('UNKNOWN').settled, true);
+  assert.equal(by('UNKNOWN').pnl, null, 'unknown fills: no P/L booked');
+  assert.ok(!by('PENDING').settled && !by('FUTURE').settled);
+  assert.ok(!asked.includes('FUTURE') && !asked.includes('NOFILL'));
+  assert.deepEqual(events, []);
+});
+
+test('settleLive: losing streak switches real orders off once, daily loss notifies once per day', async () => {
+  const mk = () => L({ settings: { ...live.DEFAULTS, enabled: true, streakLimit: 2, maxDailyLoss: 6 },
+    orders: ['A', 'B'].map(t => ({ ...openOrder(t, 4.58), closeTs: NOW - 60e3 })) });
+  const l = mk();
+  const lose = async () => ({ status: 'settled', result: 'no' });
+  const ev = await live.settleLive(l, lose, NOW);
+  assert.deepEqual(ev.map(e => e.kind).sort(), ['dailyLoss', 'streak']);
+  assert.equal(l.settings.enabled, false);
+  assert.equal(l.pausedReason, 'streak');
+  assert.match(ev.find(e => e.kind === 'streak').text, /after 2 losses in a row/);
+  assert.match(ev.find(e => e.kind === 'dailyLoss').text, /−\$9\.16/);
+  assert.deepEqual(await live.settleLive(l, lose, NOW + 60e3), [], 'no repeat notifications');
+  assert.equal((await live.settleLive(l, lose, NOW + 25 * 3600e3)).length, 0, 'streak already paused; next-day loss total is zero');
+});
+
+test('validateSettings: risk fields are bounded', () => {
+  const cur = { ...live.DEFAULTS };
+  assert.match(live.validateSettings({ maxDailyLoss: 0 }, cur).error, /Daily loss limit must be between \$1 and \$500/);
+  assert.match(live.validateSettings({ maxPctBalance: 30 }, cur).error, /between 1% and 25%/);
+  assert.match(live.validateSettings({ streakLimit: 2.5 }, cur).error, /whole number/);
+  assert.match(live.validateSettings({ streakLimit: 11 }, cur).error, /whole number from 1 to 10/);
+  assert.match(live.validateSettings({ maxOpen: 3 }, cur).error, /cannot be lower than the per-order limit/);
+  const ok = live.validateSettings({ maxDailyLoss: 7.5, maxOpen: 40, maxPctBalance: 5, streakLimit: 4 }, cur);
+  assert.deepEqual([ok.settings.maxDailyLoss, ok.settings.maxOpen, ok.settings.maxPctBalance, ok.settings.streakLimit], [7.5, 40, 5, 4]);
 });
