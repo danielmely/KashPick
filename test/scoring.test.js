@@ -103,3 +103,20 @@ test('scan reports why markets were rejected', () => {
   assert.equal(r.rejected.closingSoon, 1);
   assert.equal(r.rejected.closesTooFar, 1);
 });
+
+test('Take Trade: honors the chosen amount, blocks duplicates and overspend', async () => {
+  process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'kp-'));
+  const paper = await import('../src/paper.js?take' + Date.now());
+  const r = scoreMarkets(withTimes(load('./fixtures.json')), NOW);
+  const per = r.pick.legs.reduce((s, g) => s + g.price + g.fee, 0);
+  let l = paper.load();
+  assert.equal(paper.takeTrade(r.pick, 0.5, NOW, l).ok, false);          // below $1
+  assert.equal(paper.takeTrade(r.pick, 5000, NOW, l).ok, false);         // more than cash
+  const out = paper.takeTrade(r.pick, 25, NOW, l);
+  assert.ok(out.ok);
+  assert.equal(out.contracts, Math.floor(25 / per));
+  assert.ok(out.cost <= 25);
+  assert.equal(l.positions.at(-1).manual, true);
+  assert.equal(paper.takeTrade(r.pick, 25, NOW, l).ok, false);           // already held
+  assert.ok(Math.abs(paper.cash(l) - (1000 - out.cost)) < 1e-9);
+});

@@ -35,8 +35,32 @@ async function scan() {
 
 const json = (res, obj) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 
-http.createServer((req, res) => {
+const keyOf = c => c.legs.map(l => `${l.ticker}:${l.side}`).join('|');
+
+function readBody(req, limit = 4096) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', c => { data += c; if (data.length > limit) { reject(new Error('too large')); req.destroy(); } });
+    req.on('end', () => resolve(data));
+    req.on('error', reject);
+  });
+}
+
+http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/api/take' && req.method === 'POST') {
+    try {
+      const { key, amount } = JSON.parse(await readBody(req));
+      const cand = state.top.find(c => keyOf(c) === key);
+      if (!cand) { res.writeHead(409, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ ok: false, error: 'That pick just changed. Check the new one.' })); }
+      const out = paper.takeTrade(cand, Number(amount));
+      res.writeHead(out.ok ? 200 : 400, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(out));
+    } catch (e) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: false, error: 'Bad request' }));
+    }
+  }
   if (url.pathname === '/api/state') return json(res, { ...state, mock: MOCK, paper: paper.stats(), positions: paper.load().positions.slice(-25).reverse() });
   if (url.pathname === '/api/debug') return json(res, { ...debugSamples, scanInfo });
   if (url.pathname === '/' || url.pathname === '/index.html') {

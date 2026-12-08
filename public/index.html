@@ -19,6 +19,12 @@
   .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; }
   .stats b { display:block; font-size:18px; } .pos { color:var(--good); } .neg { color:var(--bad); }
   .empty { color:var(--dim); text-align:center; padding:18px 0; }
+  .amt { display:flex; align-items:center; gap:8px; margin:8px 0; }
+  .amt input { flex:1; min-width:0; background:var(--bg); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:12px; font-size:22px; font-weight:700; text-align:center; }
+  .amt button, .chip { background:var(--bg); color:var(--txt); border:1px solid var(--line); border-radius:10px; font-size:20px; width:48px; height:48px; }
+  .chips { display:flex; gap:8px; margin-bottom:8px; } .chip { flex:1; width:auto; height:36px; font-size:14px; }
+  .take { width:100%; background:var(--acc); color:#1a1200; border:0; border-radius:12px; font-size:18px; font-weight:800; padding:14px; margin-top:6px; }
+  .take:disabled { opacity:.4; }
   .warn { color:var(--dim); font-size:12px; margin-top:16px; }
 </style>
 </head>
@@ -26,6 +32,14 @@
 <h1>KashPick</h1>
 <div class="sub" id="sub">Scanning…</div>
 <div id="pick"></div>
+<div class="card" id="takeBox" hidden>
+  <div class="dim">Amount (paper money)</div>
+  <div class="amt"><button id="minus" aria-label="Less">&minus;</button><input id="amt" type="number" inputmode="decimal" min="1" step="1"><button id="plus" aria-label="More">+</button></div>
+  <div class="chips"><button class="chip" data-v="5">$5</button><button class="chip" data-v="10">$10</button><button class="chip" data-v="25">$25</button><button class="chip" data-v="50">$50</button></div>
+  <div class="dim" id="preview"></div>
+  <button class="take" id="takeBtn">Take Trade</button>
+  <div class="dim" id="msg" style="margin-top:6px"></div>
+</div>
 <div class="card"><div class="stats" id="stats"></div></div>
 <h3 style="font-size:15px;margin:16px 0 8px">Runners-up</h3>
 <div id="top"></div>
@@ -52,6 +66,42 @@ function candHtml(p, best) {
     <div class="dim">Suggested stake: ${(p.stakeFrac * 100).toFixed(1)}% of bankroll · confidence ${(p.confidence * 100).toFixed(0)}%</div>
   </div>`;
 }
+let cur = null, curKey = null, cash = 0;
+const keyOf = p => p.legs.map(l => l.ticker + ':' + l.side).join('|');
+const perContract = p => p.legs.reduce((t, l) => t + l.price + l.fee, 0);
+function amountVal() { const v = parseFloat($('amt').value); return Number.isFinite(v) ? v : 0; }
+function updatePreview() {
+  if (!cur) return;
+  const amt = amountVal(), per = perContract(cur), n = Math.floor(amt / per);
+  let text = '', ok = true;
+  if (amt < 1) { text = 'Enter at least $1'; ok = false; }
+  else if (amt > cash + 1e-9) { text = 'Only ' + money(cash) + ' paper cash available'; ok = false; }
+  else if (n < 1) { text = 'Need at least ' + money(per) + ' for one contract'; ok = false; }
+  else {
+    const cost = n * per, win = n - cost;
+    text = cur.type === 'pair'
+      ? n + ' contracts · cost ' + money(cost) + ' · locks at least +' + money(win)
+      : n + ' contracts · cost ' + money(cost) + ' · win +' + money(win) + ' / lose -' + money(cost);
+  }
+  $('preview').textContent = text;
+  $('takeBtn').disabled = !ok;
+}
+function setAmt(v) { $('amt').value = Math.max(1, Math.round(v * 100) / 100); updatePreview(); }
+$('amt').addEventListener('input', updatePreview);
+$('plus').onclick = () => setAmt(amountVal() + 5);
+$('minus').onclick = () => setAmt(amountVal() - 5);
+document.querySelectorAll('.chip').forEach(b => b.onclick = () => setAmt(Number(b.dataset.v)));
+$('takeBtn').onclick = async () => {
+  if (!cur) return;
+  $('takeBtn').disabled = true;
+  try {
+    const r = await fetch('/api/take', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: curKey, amount: amountVal() }) });
+    const j = await r.json();
+    $('msg').textContent = j.ok ? 'Taken: ' + j.contracts + ' contracts for ' + money(j.cost) + ' (paper)' : (j.error || 'Failed');
+    $('msg').className = 'dim ' + (j.ok ? 'pos' : 'neg');
+  } catch (e) { $('msg').textContent = 'Network error'; }
+  await refresh();
+};
 async function refresh() {
   try {
     const s = await (await fetch('/api/state')).json();
@@ -60,6 +110,14 @@ async function refresh() {
     $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
       : '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
     $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
+    cash = s.paper.cash;
+    cur = s.pick;
+    $('takeBox').hidden = !cur;
+    if (cur) {
+      const k = keyOf(cur);
+      if (k !== curKey) { curKey = k; $('msg').textContent = ''; setAmt(Math.max(1, Math.round(cur.stakeFrac * cash))); }
+      updatePreview();
+    } else curKey = null;
     const p = s.paper;
     $('stats').innerHTML = `<div><b>${money(p.bankroll)}</b><span class="dim">bankroll</span></div>
       <div><b class="${p.pnl >= 0 ? 'pos' : 'neg'}">${money(p.pnl)}</b><span class="dim">P/L</span></div>
