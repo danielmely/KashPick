@@ -6,7 +6,7 @@ Scans every open Kalshi market and suggests the single best bet. Paper trading o
 - `npm run mock` runs it on fixture data
 - `npm test` runs the tests
 
-Env: `SCAN_SECONDS` (default 120), `PAPER_BANKROLL` (default 1000), `DATA_DIR` (ledger location; mount a volume here on Railway to keep history across deploys).
+Env: `SCAN_SECONDS` (default 300), `PAPER_BANKROLL` (default 1000), `DATA_DIR` (ledger location; mount a volume here on Railway to keep history across deploys).
 
 ## Real orders (off by default)
 

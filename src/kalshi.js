@@ -1,19 +1,30 @@
 // Kalshi public market-data client (no auth needed for reads).
 const BASE = process.env.KALSHI_BASE || 'https://api.elections.kalshi.com/trade-api/v2';
 
-async function getJson(path, params = {}, tries = 3) {
+let coolUntil = 0; // shared cooldown after Kalshi says "too many requests"
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function getJson(path, params = {}, tries = 4) {
   const url = new URL(BASE + path);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
   let lastErr;
   for (let i = 0; i < tries; i++) {
+    const wait = coolUntil - Date.now();
+    if (wait > 0) await sleep(Math.min(wait, 20000));
     try {
-      const res = await fetch(url, { headers: { accept: 'application/json' } });
-      if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status}`);
+      const res = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+      if (res.status === 429) {
+        const ra = Number(res.headers.get('retry-after'));
+        const ms = Math.min(30000, (Number.isFinite(ra) && ra > 0 ? ra * 1000 : 2000 * 2 ** i));
+        coolUntil = Date.now() + ms;
+        throw new Error('HTTP 429 (Kalshi is rate limiting; backing off)');
+      }
+      if (res.status >= 500) throw new Error(`HTTP ${res.status}`);
       if (!res.ok) throw new Error(`HTTP ${res.status} for ${url.pathname}`);
       return await res.json();
     } catch (e) {
       lastErr = e;
-      await new Promise(r => setTimeout(r, 500 * (i + 1) ** 2));
+      if (i < tries - 1 && Date.now() >= coolUntil) await sleep(500 * (i + 1) ** 2);
     }
   }
   throw lastErr;
@@ -76,6 +87,7 @@ export async function fetchOpenMarkets({ maxPages = 100, windowHours = 48 } = {}
     }
     cursor = data.cursor;
     if (!cursor) break;
+    await sleep(300); // be gentle between pages
   }
   scanInfo.pages = page + 1;
   scanInfo.truncated = Boolean(cursor);

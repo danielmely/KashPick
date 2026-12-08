@@ -13,7 +13,7 @@ import * as live from './live.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
-const SCAN_MS = Number(process.env.SCAN_SECONDS || 120) * 1000;
+const SCAN_MS = Number(process.env.SCAN_SECONDS || 300) * 1000;
 const MOCK = process.env.MOCK === '1';
 const PASSCODE = process.env.APP_PASSCODE || '';
 const ORDER_PATH = process.env.KALSHI_ORDER_PATH || '/portfolio/orders';
@@ -30,6 +30,7 @@ async function loadMarkets() {
 
 
 // ---- Telegram alerts ----
+let balCache = null;
 let tgCache = null;
 function tgCreds() {
   const t = process.env.TELEGRAM_BOT_TOKEN, c = process.env.TELEGRAM_CHAT_ID;
@@ -119,10 +120,16 @@ http.createServer(async (req, res) => {
     if (!m.connected) return send(res, 200, { ok: true, connected: false });
     const creds = vault.load(PASSCODE);
     if (!creds) return send(res, 200, { ok: true, connected: true, keyHint: m.keyHint, error: 'Saved key cannot be read. Reconnect it.' });
+    if (balCache && Date.now() - balCache.at < 60000) return send(res, 200, { ok: true, connected: true, keyHint: m.keyHint, ...balCache.b });
     try {
       const b = await getBalance(creds.keyId, crypto.createPrivateKey(creds.pem));
+      balCache = { at: Date.now(), b };
       return send(res, 200, { ok: true, connected: true, keyHint: m.keyHint, ...b });
     } catch (e) {
+      if (e.status === 429) {
+        if (balCache) return send(res, 200, { ok: true, connected: true, keyHint: m.keyHint, ...balCache.b, note: 'Kalshi is busy; showing the last balance' });
+        return send(res, 200, { ok: true, connected: true, keyHint: m.keyHint, error: 'Kalshi is rate limiting requests right now. Your key is saved and fine. Try again in a minute.' });
+      }
       return send(res, 200, { ok: true, connected: true, keyHint: m.keyHint, error: `Kalshi did not accept the key (${e.message})` });
     }
   }
@@ -137,6 +144,7 @@ http.createServer(async (req, res) => {
       let bal;
       try { bal = await getBalance(id, key); }
       catch (e) { return send(res, 400, { ok: false, error: `Kalshi did not accept this key (${e.message}). Check the key ID and that the private key matches it.` }); }
+      balCache = null;
       vault.save(PASSCODE, { keyId: id, pem: key.export({ type: 'pkcs8', format: 'pem' }) });
       return send(res, 200, { ok: true, connected: true, keyHint: id.slice(-4), ...bal });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
