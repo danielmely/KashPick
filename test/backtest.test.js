@@ -65,11 +65,10 @@ test('backtest job end to end: validates, loads history, reports results', async
   const srv = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://x'); res.setHeader('content-type', 'application/json');
     if (u.pathname.endsWith('/markets') && u.searchParams.get('status') === 'settled') { hits.markets++; return res.end(JSON.stringify({ markets, cursor: '' })); }
-    const m = /\/markets\/(KXFAKE-26-T(\d+))\/candlesticks$/.exec(u.pathname);
-    if (m) {
-      hits.candles++; const [b, a] = price[Number(m[2]) / 10];
-      const cs = []; for (let h = 40; h >= 0; h--) cs.push({ end_period_ts: closeS - h * 3600, yes_bid: { close_dollars: String(b) }, yes_ask: { close_dollars: String(a) }, volume_fp: '400.00', open_interest_fp: '3000.00' });
-      return res.end(JSON.stringify({ ticker: m[1], candlesticks: cs }));
+    const cs = n => { const [b, a] = price[n / 10]; const out = []; for (let h = 40; h >= 0; h--) out.push({ end_period_ts: closeS - h * 3600, yes_bid: { close_dollars: String(b) }, yes_ask: { close_dollars: String(a) }, volume_fp: '400.00', open_interest_fp: '3000.00' }); return out; };
+    if (u.pathname.endsWith('/markets/candlesticks')) {
+      hits.candles++;
+      return res.end(JSON.stringify({ markets: u.searchParams.get('market_tickers').split(',').map(t => ({ market_ticker: t, candlesticks: cs(Number(/T(\d+)$/.exec(t)[1])) })) }));
     }
     res.statusCode = 404; res.end('{}');
   });
@@ -83,7 +82,7 @@ test('backtest job end to end: validates, loads history, reports results', async
     assert.equal((await call('/api/backtest/status', null, 'bad')).status, 401);
     assert.match((await call('/api/backtest/run', { days: 99, stake: 10, minEvPct: 2, maxEvents: 20 })).json.error, /Days must be/);
     assert.match((await call('/api/backtest/run', { days: 7, stake: 0, minEvPct: 2, maxEvents: 20 })).json.error, /Stake/);
-    assert.equal((await call('/api/backtest/run', { days: 7, stake: 10, minEvPct: 0, maxEvents: 20 })).json.ok, true);
+    assert.equal((await call('/api/backtest/run', { days: 3, stake: 10, minEvPct: 0, maxEvents: 20 })).json.ok, true);
     let st;
     for (let i = 0; i < 50; i++) { st = (await call('/api/backtest/status')).json; if (!st.running && st.finishedAt) break; await new Promise(r => setTimeout(r, 100)); }
     assert.equal(st.error, null);
@@ -92,12 +91,12 @@ test('backtest job end to end: validates, loads history, reports results', async
     assert.ok(st.result.trades > 0, 'finds at least one bet');
     assert.equal(st.result.wins + st.result.list.filter(x => !x.won).length, st.result.trades);
     assert.ok(Math.abs(st.result.pnl - st.result.list.reduce((a, x) => a + x.pnl, 0)) < 1e-6);
-    assert.equal(hits.candles, 5);
+    assert.equal(hits.candles, 1, 'one batch call for all five markets');
     const lock = st.result.list.find(x => x.type === 'pair');
     assert.ok(lock && lock.won && lock.pnl > 0, 'a two-leg lock is scored from both legs and pays');
     // second run uses the on-disk cache: no new candle requests
-    await call('/api/backtest/run', { days: 7, stake: 10, minEvPct: 0, maxEvents: 20 });
+    await call('/api/backtest/run', { days: 3, stake: 10, minEvPct: 0, maxEvents: 20 });
     for (let i = 0; i < 50; i++) { st = (await call('/api/backtest/status')).json; if (!st.running) break; await new Promise(r => setTimeout(r, 100)); }
-    assert.equal(hits.candles, 5, 'cached');
+    assert.equal(hits.candles, 1, 'cached: no new candle requests');
   } finally { child.kill(); srv.close(); }
 });

@@ -248,6 +248,7 @@ test('riskStatus: today P/L, open exposure, streak, and block reasons', () => {
   assert.equal(r.realizedToday, -3);
   assert.equal(r.dailyLoss, 3);
   assert.equal(r.openExposure, 5.5);
+  assert.equal(r.openCount, 2);
   assert.deepEqual([...r.openTickers].sort(), ['OPEN-1', 'OPEN-2']);
   assert.equal(r.streak, 2, 'two newest losses, stopped by the win');
   assert.equal(r.blocked, null);
@@ -266,6 +267,9 @@ test('planOrder: risk refusals', () => {
   assert.ok(plan({ risk: risk({ openExposure: 10 }) }).ok, 'exactly at the open limit is allowed');
   assert.match(err(plan({ balance: 30 })), /Over your 10% of balance limit \(\$3\.00 on a \$30\.00 balance\)/);
   assert.ok(plan({ balance: 50 }).ok);
+  assert.match(err(plan({ risk: risk({ openCount: 10 }) })), /Open bets limit: you already have 10 of 10/);
+  assert.ok(plan({ risk: risk({ openCount: 9 }) }).ok, 'the tenth bet is allowed');
+  assert.match(err(plan({ risk: risk({ openCount: 3 }), settings: { ...live.DEFAULTS, enabled: true, perTrade: 5, daily: 20, maxOpenBets: 3 } })), /3 of 3/);
 });
 
 test('settleLive: books wins and losses, ignores unresolved markets, never touches unfilled orders', async () => {
@@ -312,6 +316,8 @@ test('validateSettings: risk fields are bounded', () => {
   assert.match(live.validateSettings({ streakLimit: 2.5 }, cur).error, /whole number/);
   assert.match(live.validateSettings({ streakLimit: 11 }, cur).error, /whole number from 1 to 10/);
   assert.match(live.validateSettings({ maxOpen: 3 }, cur).error, /cannot be lower than the per-order limit/);
+  assert.match(live.validateSettings({ maxOpenBets: 11 }, cur).error, /Open bets limit must be a whole number from 1 to 10/);
+  assert.equal(live.validateSettings({ maxOpenBets: 10 }, cur).settings.maxOpenBets, 10);
   const ok = live.validateSettings({ maxDailyLoss: 7.5, maxOpen: 40, maxPctBalance: 5, streakLimit: 4 }, cur);
   assert.deepEqual([ok.settings.maxDailyLoss, ok.settings.maxOpen, ok.settings.maxPctBalance, ok.settings.streakLimit], [7.5, 40, 5, 4]);
 });

@@ -68,6 +68,7 @@ function liveFit(l, r) {
   const blockers = [];
   if (!s.enabled) blockers.push('Real orders are off');
   if (r.blocked) blockers.push(r.blocked);
+  if (r.openCount >= (s.maxOpenBets ?? 10)) blockers.push('Open bets limit reached (' + r.openCount + ' of ' + (s.maxOpenBets ?? 10) + ')');
   if (r.openTickers.has(leg.ticker)) blockers.push('You already have an open real order on this market');
   if (maxAmount < 1) blockers.push('No room left under ' + caps[0][0]);
   return { single: true, ticker: leg.ticker, side: leg.side, priceCents: Math.round(leg.price * 100), perContract: per, maxAmount,
@@ -256,10 +257,10 @@ http.createServer(async (req, res) => {
     try {
       const b = JSON.parse(await readBody(req, 1024));
       const days = Number(b.days), stake = Number(b.stake), minEv = Number(b.minEvPct) / 100, maxEvents = Number(b.maxEvents);
-      if (!(days >= 1 && days <= 14)) return send(res, 400, { ok: false, error: 'Days must be between 1 and 14' });
+      if (!(days >= 1 && days <= 60)) return send(res, 400, { ok: false, error: 'Days must be between 1 and 60' });
       if (!(stake >= 1 && stake <= 1000)) return send(res, 400, { ok: false, error: 'Stake must be between $1 and $1000' });
       if (!(minEv >= 0 && minEv <= 0.5)) return send(res, 400, { ok: false, error: 'Minimum net return must be between 0% and 50%' });
-      if (!(maxEvents >= 5 && maxEvents <= 80)) return send(res, 400, { ok: false, error: 'Sample size must be between 5 and 80 events' });
+      if (!(maxEvents >= 5 && maxEvents <= 300)) return send(res, 400, { ok: false, error: 'Sample size must be between 5 and 300 events' });
       runBacktestJob({ days, stake, minEv, maxEvents });
       return send(res, 200, { ok: true });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }

@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fee } from './scoring.js';
 
-export const LIMITS = { perTradeHard: 100, dailyHard: 500, lossHard: 500, openHard: 1000, pctMin: 1, pctMax: 25, streakMax: 10, slip: 0.02, minCloseMin: 10 };
-export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3 };
+export const LIMITS = { perTradeHard: 100, dailyHard: 500, lossHard: 500, openHard: 1000, pctMin: 1, pctMax: 25, streakMax: 10, openBetsMax: 10, slip: 0.02, minCloseMin: 10 };
+export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3, maxOpenBets: 10 };
 const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'live.json');
 
 export function load() {
@@ -31,6 +31,7 @@ const FIELDS = [
   ['maxOpen', 1, LIMITS.openHard, 'Open exposure limit', false, '$'],
   ['maxPctBalance', LIMITS.pctMin, LIMITS.pctMax, 'Balance percentage', false, '%'],
   ['streakLimit', 1, LIMITS.streakMax, 'Losing streak limit', true, ''],
+  ['maxOpenBets', 1, LIMITS.openBetsMax, 'Open bets limit', true, ''],
 ];
 
 export function validateSettings(inp, cur) {
@@ -63,6 +64,7 @@ export function riskStatus(l, now = Date.now()) {
     spentToday: spentToday(l, now),
     openExposure: Math.round(open.reduce((t, o) => t + (o.spend || 0), 0) * 100) / 100,
     openTickers: new Set(open.map(o => o.ticker)),
+    openCount: open.length,
     realizedToday: Math.round(realized * 100) / 100,
     dailyLoss: Math.max(0, -Math.round(realized * 100) / 100),
     streak,
@@ -127,6 +129,8 @@ export function planOrder({ pick, amount, quote, settings, spent, balance, risk 
   if (spent + notional > settings.daily + 1e-9) {
     return { ok: false, error: `Daily limit: $${spent.toFixed(2)} of $${settings.daily.toFixed(2)} already used today` };
   }
+  const maxBets = settings.maxOpenBets ?? DEFAULTS.maxOpenBets;
+  if ((risk.openCount ?? risk.openTickers.size) >= maxBets) return { ok: false, error: `Open bets limit: you already have ${risk.openCount ?? risk.openTickers.size} of ${maxBets} real bets open` };
   if (risk.openTickers.has(leg.ticker)) return { ok: false, error: 'You already have an open real order on this market' };
   if (risk.openExposure + notional > settings.maxOpen + 1e-9) {
     return { ok: false, error: `Open exposure limit: $${risk.openExposure.toFixed(2)} of $${settings.maxOpen.toFixed(2)} is already at risk` };

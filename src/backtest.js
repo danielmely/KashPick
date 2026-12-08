@@ -85,53 +85,83 @@ export function summarize(trades, stake) {
 
 // ---------- data loading ----------
 
+const pick = (o, ...keys) => { for (const k of keys) if (o?.[k] !== undefined && o[k] !== null) return o[k]; return null; };
 export function parseCandles(json) {
   return (json?.candlesticks || []).map(c => ({
     ts: Number(c.end_period_ts) * 1000,
-    yesBid: dollars(c.yes_bid?.close_dollars), yesAsk: dollars(c.yes_ask?.close_dollars),
-    vol: dollars(c.volume_fp) || 0, oi: dollars(c.open_interest_fp) || 0,
+    yesBid: dollars(pick(c.yes_bid, 'close_dollars', 'close')), yesAsk: dollars(pick(c.yes_ask, 'close_dollars', 'close')),
+    vol: dollars(pick(c, 'volume_fp', 'volume')) || 0, oi: dollars(pick(c, 'open_interest_fp', 'open_interest')) || 0,
   })).filter(c => Number.isFinite(c.ts) && c.yesBid > 0 && c.yesAsk > 0);
 }
 
 const seriesOf = m => m.series_ticker || String(m.event_ticker || m.ticker).split('-')[0];
+const mvol = m => Number(m.volume_fp ?? m.volume ?? 0);
+const LOOKBACK_H = 49; // the scorer only looks at markets closing within 48h
 
-// Pull recently settled markets, keep whole events (ladders need their neighbours), then fetch hourly candles.
-export async function loadSample({ days = 7, maxEvents = 30, maxMarkets = 250, onProgress = () => {}, cacheFile, pauseMs = 350 } = {}) {
+// Settled markets, fetched one day at a time so a long range is covered evenly, then whole events (ladders need
+// their neighbours) are chosen per day by volume. Hourly candles come from the batch endpoint, with a per-market fallback.
+export async function loadSample({ days = 30, maxEvents = 100, maxMarkets = 1500, onProgress = () => {}, cacheFile, pauseMs = 350 } = {}) {
   const cache = (cacheFile && fs.existsSync(cacheFile)) ? JSON.parse(fs.readFileSync(cacheFile, 'utf8')) : {};
   const nowSec = Math.floor(Date.now() / 1000);
-  onProgress('Finding settled markets…');
-  const found = [];
-  let cursor;
-  for (let page = 0; page < 6; page++) {
-    const data = await getJson('/markets', { status: 'settled', limit: 1000, cursor, min_settled_ts: nowSec - days * 86400 });
-    for (const m of data.markets || []) if ((m.result === 'yes' || m.result === 'no') && m.close_time) found.push(m);
-    cursor = data.cursor; if (!cursor) break;
-    await sleep(pauseMs);
-  }
-  const byEvent = new Map();
-  for (const m of found) { const k = m.event_ticker || m.ticker; if (!byEvent.has(k)) byEvent.set(k, []); byEvent.get(k).push(m); }
-  const events = [...byEvent.values()].filter(a => a.length >= 3)
-    .sort((a, b) => b.reduce((x, m) => x + Number(m.volume_fp ?? m.volume ?? 0), 0) - a.reduce((x, m) => x + Number(m.volume_fp ?? m.volume ?? 0), 0));
-  const chosen = [];
-  for (const ev of events) { if (chosen.length >= maxEvents || chosen.reduce((a, e) => a + e.length, 0) + ev.length > maxMarkets) continue; chosen.push(ev); }
-  const markets = chosen.flat();
-  const sample = [];
-  let done = 0;
-  for (const m of markets) {
-    done++; onProgress(`Loading price history ${done} of ${markets.length}…`);
-    const closeTs = Date.parse(m.close_time);
-    let candles = cache[m.ticker];
-    if (!candles) {
-      try {
-        const j = await getJson(`/series/${encodeURIComponent(seriesOf(m))}/markets/${encodeURIComponent(m.ticker)}/candlesticks`,
-          { start_ts: Math.floor(closeTs / 1000) - 72 * 3600, end_ts: Math.floor(closeTs / 1000), period_interval: 60 }, 3);
-        candles = parseCandles(j);
-        if (cacheFile) cache[m.ticker] = candles;
-      } catch { candles = []; }
+  const seen = new Set(), perDay = [];
+  for (let d = 0; d < days; d++) {
+    onProgress(`Finding settled markets… day ${d + 1} of ${days}`);
+    const found = [];
+    let cursor;
+    for (let page = 0; page < 2; page++) {
+      const data = await getJson('/markets', { status: 'settled', limit: 1000, cursor, min_settled_ts: nowSec - (d + 1) * 86400, max_settled_ts: nowSec - d * 86400 });
+      for (const m of data.markets || []) if ((m.result === 'yes' || m.result === 'no') && m.close_time && !seen.has(m.ticker)) { seen.add(m.ticker); found.push(m); }
+      cursor = data.cursor; if (!cursor) break;
       await sleep(pauseMs);
     }
-    if (candles.length) sample.push({ meta: { ticker: m.ticker, eventTicker: m.event_ticker, title: m.title || m.ticker, subtitle: m.yes_sub_title || m.subtitle || '', closeTs, result: m.result }, candles });
+    const byEvent = new Map();
+    for (const m of found) { const k = m.event_ticker || m.ticker; if (!byEvent.has(k)) byEvent.set(k, []); byEvent.get(k).push(m); }
+    perDay.push([...byEvent.values()].filter(a => a.length >= 3).sort((a, b) => b.reduce((x, m) => x + mvol(m), 0) - a.reduce((x, m) => x + mvol(m), 0)));
+    await sleep(pauseMs);
   }
-  if (cacheFile) { try { fs.mkdirSync(path.dirname(cacheFile), { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(cache)); } catch { /* cache is optional */ } }
+  const quota = Math.max(1, Math.ceil(maxEvents / days)), chosen = [];
+  let total = 0;
+  for (const evs of perDay) for (const ev of evs.slice(0, quota)) { if (chosen.length >= maxEvents || total + ev.length > maxMarkets) break; chosen.push(ev); total += ev.length; }
+  const markets = chosen.flat();
+
+  const need = markets.filter(m => !cache[m.ticker]).map(m => ({ m, closeTs: Date.parse(m.close_time) })).sort((a, b) => a.closeTs - b.closeTs);
+  const chunks = [];
+  for (const x of need) {
+    const cur = chunks[chunks.length - 1];
+    if (cur && cur.length < 100 && x.closeTs - cur[0].closeTs <= 6 * 3600e3) cur.push(x); else chunks.push([x]);
+  }
+  let done = 0;
+  for (const ch of chunks) {
+    done++; onProgress(`Loading price history… ${done} of ${chunks.length} batches`);
+    const start = Math.floor(ch[0].closeTs / 1000) - LOOKBACK_H * 3600, end = Math.floor(ch[ch.length - 1].closeTs / 1000);
+    let ok = false;
+    try {
+      const j = await getJson('/markets/candlesticks', { market_tickers: ch.map(x => x.m.ticker).join(','), start_ts: start, end_ts: end, period_interval: 60 }, 3);
+      for (const e of j.markets || []) cache[e.market_ticker || e.ticker] = parseCandles(e);
+      ok = Array.isArray(j.markets);
+    } catch { /* fall back to one market at a time */ }
+    if (!ok) {
+      for (const { m, closeTs } of ch) {
+        try {
+          const j = await getJson(`/series/${encodeURIComponent(seriesOf(m))}/markets/${encodeURIComponent(m.ticker)}/candlesticks`,
+            { start_ts: Math.floor(closeTs / 1000) - LOOKBACK_H * 3600, end_ts: Math.floor(closeTs / 1000), period_interval: 60 }, 3);
+          cache[m.ticker] = parseCandles(j);
+        } catch { cache[m.ticker] = []; }
+        await sleep(pauseMs);
+      }
+    }
+    await sleep(pauseMs);
+  }
+  const sample = [];
+  for (const m of markets) {
+    const candles = cache[m.ticker];
+    if (candles?.length) sample.push({ meta: { ticker: m.ticker, eventTicker: m.event_ticker, title: m.title || m.ticker, subtitle: m.yes_sub_title || m.subtitle || '', closeTs: Date.parse(m.close_time), result: m.result }, candles });
+  }
+  if (cacheFile) {
+    try { // keep the cache bounded to markets seen recently
+      const keep = Object.fromEntries(Object.entries(cache).filter(([k]) => seen.has(k)));
+      fs.mkdirSync(path.dirname(cacheFile), { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(keep));
+    } catch { /* cache is optional */ }
+  }
   return { sample, events: chosen.length, markets: markets.length, withHistory: sample.length };
 }
