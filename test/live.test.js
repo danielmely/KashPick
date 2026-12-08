@@ -452,3 +452,18 @@ test('cash out end to end: automatic at the target, manual on demand, never with
     assert.equal((await call('/api/live/status')).json.stats.completed.n, 2);
   } finally { app.kill(); fake.srv.close(); }
 });
+
+test('account-wide: outside bets are adopted once, counted in risk, closed when gone; off means ignored', () => {
+  const l = { settings: { ...live.DEFAULTS, accountWide: true }, orders: [{ id: 'a', ts: Date.now(), ticker: 'T1', side: 'yes', count: 4, fills: 4, spend: 2, status: 'filled', settled: false }], notified: {} };
+  const pos = live.parsePositions({ market_positions: [{ ticker: 'T1', position_fp: '10.00', market_exposure_dollars: '5.00' }, { ticker: 'T2', position_fp: '-6.00', market_exposure_dollars: '3.00' }] });
+  assert.deepEqual(pos.map(p => [p.ticker, p.side, p.contracts]), [['T1', 'yes', 10], ['T2', 'no', 6]]);
+  assert.deepEqual(live.adoptPositions(l, pos, { T2: { label: 'Two', closeTs: 123 } }), { added: 2, closed: 0 });
+  assert.equal(live.adoptPositions(l, pos).added, 0, 'second sync adds nothing');
+  const t2 = l.orders.find(o => o.ticker === 'T2');
+  assert.equal(t2.adopted, true); assert.equal(t2.fills, 6); assert.equal(t2.spend, 3); assert.equal(t2.closeTs, 123);
+  const r = live.riskStatus(l);
+  assert.equal(r.openCount, 2); assert.equal(r.spentToday, 2, 'adopted bets do not count as spending today');
+  assert.deepEqual(live.adoptPositions(l, [pos[0]]), { added: 0, closed: 1 });
+  const off = { settings: { ...live.DEFAULTS, accountWide: false }, orders: [], notified: {} };
+  assert.deepEqual(live.adoptPositions(off, pos), { added: 0, closed: 0 });
+});

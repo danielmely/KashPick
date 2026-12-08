@@ -25,3 +25,7 @@ Open bets limit: up to 10 real bets can be open at once (setting, 1-10, default 
 
 ## Cash out
 Risk management → Auto cash-out (Off / 50% / 75%): when an open real bet is worth that much more than you paid, after the exit fee at the current best bid, it is sold automatically (checked every `CHECK_SECONDS`). Each open real trade on the calculator page also has a Cash out button (with a confirmation) that works at any return. Sells are reduce-only, fill-or-cancel orders, so they can never open a new position; an unconfirmed sell is never retried automatically.
+
+## Auto-trading and whole-account rules
+
+Both are on the Risk page. **Auto-trading** (off by default) places single bets that clear your minimum return and confidence, up to the auto amount, inside every limit, with no confirmation tap; it never re-enters a market it already traded and switches itself off if an order cannot be confirmed. A red banner on the home page has a Turn off button. **Stop-loss** sells a bet that is down 30% or 50% after fees. **Apply to every bet on my account** (on by default) reads your Kalshi positions every 15 seconds and adopts bets placed outside KashPick, so they count toward the open-bets and exposure limits and the cash-out and stop-loss rules sell them too. Turn it off to cover only KashPick's own bets.

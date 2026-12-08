@@ -121,7 +121,14 @@ export async function loadSample({ days = 30, maxEvents = 100, maxMarkets = 1500
   }
   const quota = Math.max(1, Math.ceil(maxEvents / days)), chosen = [];
   let total = 0;
-  for (const evs of perDay) for (const ev of evs.slice(0, quota)) { if (chosen.length >= maxEvents || total + ev.length > maxMarkets) break; chosen.push(ev); total += ev.length; }
+  const take = ev => { if (chosen.length >= maxEvents || total + ev.length > maxMarkets) return false; chosen.push(ev); total += ev.length; return true; };
+  for (const evs of perDay) for (const ev of evs.slice(0, quota)) take(ev);
+  // days with few events leave part of their share unused: top up from what is left, spread across the days
+  for (let round = 1; chosen.length < maxEvents && round < 400; round++) {
+    let any = false;
+    for (const evs of perDay) { const ev = evs[quota + round - 1]; if (ev) { any = true; take(ev); } }
+    if (!any) break;
+  }
   const markets = chosen.flat();
 
   const need = markets.filter(m => !cache[m.ticker]).map(m => ({ m, closeTs: Date.parse(m.close_time) })).sort((a, b) => a.closeTs - b.closeTs);

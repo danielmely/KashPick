@@ -8,7 +8,7 @@ import * as paper from './paper.js';
 import crypto from 'node:crypto';
 import * as vault from './vault.js';
 import * as tg from './telegram.js';
-import { parsePrivateKey, getBalance, authedPost } from './kalshiAuth.js';
+import { parsePrivateKey, getBalance, authedPost, authedGet } from './kalshiAuth.js';
 import * as live from './live.js';
 import { loadSample, runBacktest } from './backtest.js';
 
@@ -202,11 +202,35 @@ async function cashOutOrder(id, { auto = false, why = 'target' } = {}) {
   } finally { cashing.delete(id); }
 }
 
+// Whole-account view: read the positions Kalshi holds and adopt any that KashPick did not place, so the same risk and exit rules cover them.
+let acctAt = 0;
+async function syncAccount(force = false) {
+  const l0 = live.load();
+  if (!l0.settings.accountWide || (MOCK && !process.env.KALSHI_BASE)) return;
+  if (!force && Date.now() - acctAt < 15000) return;
+  const creds = vault.load(PASSCODE);
+  if (!creds) return;
+  acctAt = Date.now();
+  try {
+    const key = crypto.createPrivateKey(creds.pem);
+    const j = await authedGet(creds.keyId, key, '/portfolio/positions?limit=200&settlement_status=unsettled&count_filter=position');
+    const positions = live.parsePositions(j);
+    live.setAccount(positions);
+    const l = live.load();
+    const need = positions.map(p => p.ticker).filter(t => !l.orders.some(o => live.isOpen(o) && o.ticker === t));
+    const info = {};
+    if (need.length) for (const m of await fetchMarketsByTickers([...new Set(need)].slice(0, 100)).catch(() => [])) info[m.ticker] = { label: m.title ? `${m.title}${m.subtitle ? ' — ' + m.subtitle : ''}` : m.ticker, closeTs: m.closeTs };
+    const r = live.adoptPositions(l, positions, info);
+    if (r.added || r.closed) live.save(l);
+  } catch (e) { console.error('account sync failed:', e.message); }
+}
+
 let cashChecking = false;
 async function cashOutWatch() {
   if (cashChecking || (MOCK && !process.env.KALSHI_BASE)) return;
   cashChecking = true;
   try {
+    await syncAccount();
     const l = live.load();
     const open = l.orders.filter(o => live.isOpen(o) && o.fills > 0);
     if (!open.length) return;
@@ -484,7 +508,7 @@ http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ ok: false, error: 'Bad request' }));
     }
   }
-  if (url.pathname === '/api/state') return json(res, { ...state, mock: MOCK, kalshi: { enabled: Boolean(PASSCODE), ...vault.meta() }, passcodeRequired: Boolean(PASSCODE), live: { enabled: live.load().settings.enabled }, telegram: { configured: Boolean((process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) || vault.meta('telegram').connected) }, paper: paper.stats(), positions: paper.load().positions.slice(-25).reverse() });
+  if (url.pathname === '/api/state') return json(res, { ...state, mock: MOCK, kalshi: { enabled: Boolean(PASSCODE), ...vault.meta() }, passcodeRequired: Boolean(PASSCODE), live: { enabled: live.load().settings.enabled, autoTrade: Boolean(live.load().settings.autoTrade && live.load().settings.enabled) }, telegram: { configured: Boolean((process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) || vault.meta('telegram').connected) }, paper: paper.stats(), positions: paper.load().positions.slice(-25).reverse() });
   if (url.pathname === '/api/debug') return json(res, { ...debugSamples, scanInfo });
   if (url.pathname === '/' || url.pathname === '/index.html') {
     res.writeHead(200, { 'content-type': 'text/html' });

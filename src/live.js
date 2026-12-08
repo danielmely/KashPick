@@ -21,7 +21,7 @@ export const etDay = ts => new Intl.DateTimeFormat('en-CA', { timeZone: 'America
 
 // What counts against today's cap: what was actually spent, or the full amount if we cannot tell.
 export const spentToday = (l, now = Date.now()) =>
-  l.orders.filter(o => etDay(o.ts) === etDay(now)).reduce((s, o) => s + (o.spend ?? 0), 0);
+  l.orders.filter(o => !o.adopted && etDay(o.ts) === etDay(now)).reduce((s, o) => s + (o.spend ?? 0), 0);
 
 const FIELDS = [
   // key, min, max, label, integer
@@ -102,6 +102,30 @@ export function parsePositions(json) {
   }).filter(p => p.ticker && Number.isFinite(p.contracts) && p.contracts > 0 && Number.isFinite(p.exposure));
 }
 
+// Bring bets that were placed outside KashPick under the same rules. Each becomes a ledger order flagged `adopted`
+// (not counted as today's spending), so exposure, open-bet count, cash-out, stop-loss and settlement all treat it like any other.
+// Also closes adopted orders whose position has disappeared (sold or settled on Kalshi's side).
+export function adoptPositions(l, positions, info = {}, now = Date.now()) {
+  if (!l.settings.accountWide) return { added: 0, closed: 0 };
+  let added = 0, closed = 0;
+  const held = new Map(positions.map(p => [p.ticker + '|' + p.side, p]));
+  for (const o of l.orders.filter(x => isOpen(x) && x.adopted)) {
+    if (!held.has(o.ticker + '|' + o.side)) { Object.assign(o, { settled: true, settledAt: now, result: 'closed', pnl: null }); closed++; }
+  }
+  const tracked = new Map();
+  for (const o of l.orders.filter(isOpen)) tracked.set(o.ticker + '|' + o.side, (tracked.get(o.ticker + '|' + o.side) || 0) + heldBy(o));
+  for (const p of positions) {
+    const extra = Math.floor((p.contracts - (tracked.get(p.ticker + '|' + p.side) || 0)) * 100) / 100;
+    if (!(extra >= 1) || !(p.contracts > 0)) continue;
+    const spend = Math.round(p.exposure * (extra / p.contracts) * 100) / 100;
+    const m = info[p.ticker] || {};
+    l.orders.push({ id: `acct-${p.ticker}-${p.side}-${now}`, ts: now, ticker: p.ticker, side: p.side, count: extra, fills: extra, spend, limitCents: Math.round(spend / extra * 100),
+      status: 'filled', adopted: true, label: m.label || p.ticker, closeTs: m.closeTs || null, settled: false });
+    added++;
+  }
+  return { added, closed };
+}
+
 export function riskStatus(l, now = Date.now()) {
   const today = etDay(now);
   const realized = l.orders.filter(o => o.settled && o.pnl != null && etDay(o.settledAt) === today).reduce((t, o) => t + o.pnl, 0);
@@ -113,7 +137,7 @@ export function riskStatus(l, now = Date.now()) {
     spentToday: spentToday(l, now),
     openExposure: Math.round(open.reduce((t, o) => t + (o.spend || 0), 0) * 100) / 100,
     openTickers: new Set(open.map(o => o.ticker)),
-    openCount: open.length,
+    openCount: new Set(open.map(o => o.ticker)).size,
     realizedToday: Math.round(realized * 100) / 100,
     dailyLoss: Math.max(0, -Math.round(realized * 100) / 100),
     streak,

@@ -87,6 +87,7 @@
   <div class="dim" id="msg" style="margin-top:6px"></div>
 </div>
 <h3 style="font-size:15px;margin:16px 0 8px" id="openH" hidden>Open real trades</h3>
+<div id="autoBanner" class="card" hidden style="border-color:var(--bad,#e5484d)"><div class="row"><div><span class="badge bad">Auto-trading ON</span><div class="dim">KashPick is placing and selling bets by itself.</div></div><button class="btn2" id="autoOff" style="width:auto;margin:0">Turn off</button></div></div>
 <div id="openT"></div>
 <h3 style="font-size:15px;margin:16px 0 8px">Runners-up</h3>
 <div id="top"></div>
@@ -131,6 +132,20 @@
   <input class="field" id="lPct" type="number" inputmode="decimal" min="1" max="25" step="1">
   <div class="dim">Switch real orders off after this many losses in a row</div>
   <input class="field" id="lStreak" type="number" inputmode="numeric" min="1" max="10" step="1">
+  <div class="dim" style="margin-top:12px"><b>Whole account</b></div>
+  <label class="dim" style="display:block;margin-top:6px"><input type="checkbox" id="lAcct"> Apply these settings to every bet on my Kalshi account</label>
+  <div class="dim" style="margin-bottom:10px">On: bets you placed outside KashPick count toward the open-bets and exposure limits, and auto cash-out and stop-loss will sell them too. Off: only bets placed through KashPick are covered.</div>
+  <div class="dim">Stop-loss: sell an open bet when it is down this much (after fees)</div>
+  <div class="chips" id="lStop" style="margin-top:6px"><button class="chip" data-v="0">Off</button><button class="chip" data-v="30">30%</button><button class="chip" data-v="50">50%</button></div>
+  <div class="dim" style="margin-top:12px"><b>Auto-trading</b></div>
+  <label class="dim" style="display:block;margin-top:6px"><input type="checkbox" id="lAuto"> Let KashPick place bets by itself, with no confirmation</label>
+  <div class="dim" style="margin-bottom:6px">Only single bets that clear the bars below, only while real orders are allowed, and always inside every limit above. It never re-enters a market it already traded. It switches itself off if an order cannot be confirmed. Start small.</div>
+  <div class="dim">Amount per auto bet ($, cannot exceed the per-order limit)</div>
+  <input class="field" id="lAutoAmt" type="number" inputmode="decimal" min="1" max="100" step="1">
+  <div class="dim">Only bet when net return is at least (%)</div>
+  <input class="field" id="lAutoEv" type="number" inputmode="decimal" min="1" max="50" step="1">
+  <div class="dim">Only bet when confidence is at least (%)</div>
+  <input class="field" id="lAutoConf" type="number" inputmode="numeric" min="30" max="100" step="1">
   <button class="btn2" id="lSave">Save</button>
   <div id="lOrders"></div>
   <div class="dim" id="lMsg" style="margin-top:8px"></div>
@@ -437,6 +452,7 @@ async function refresh() {
     let chosen = selKey ? s.top.find(p => keyOf(p) === selKey) : null;
     if (selKey && !chosen) { selKey = null; $('msg').textContent = 'The bet you selected is no longer on the list. Showing the best bet.'; }
     cur = chosen || s.pick;
+    $('autoBanner').hidden = !(s.live && s.live.autoTrade);
     $('realBtn').hidden = !(s.live && s.live.enabled && cur && cur.type === 'single');
     $('takeBox').hidden = !cur;
     if (cur) {
@@ -474,10 +490,12 @@ async function loadOpenReal() {
 }
 
 
-let cashPct = 0, lDirty = false;
-['lOn', 'lPer', 'lDay', 'lLoss', 'lOpen', 'lPct', 'lStreak', 'lOpenN'].forEach(id => $(id).addEventListener('input', () => { lDirty = true; }));
+let cashPct = 0, stopPct = 0, lDirty = false;
+['lOn', 'lAcct', 'lAuto', 'lAutoAmt', 'lAutoEv', 'lAutoConf', 'lPer', 'lDay', 'lLoss', 'lOpen', 'lPct', 'lStreak', 'lOpenN'].forEach(id => $(id).addEventListener('input', () => { lDirty = true; }));
 function paintCash() { document.querySelectorAll('#lCash .chip').forEach(b => { const on = Number(b.dataset.v) === cashPct; b.style.borderColor = on ? 'var(--acc)' : ''; b.style.fontWeight = on ? '800' : ''; }); }
 document.querySelectorAll('#lCash .chip').forEach(b => b.onclick = () => { cashPct = Number(b.dataset.v); lDirty = true; paintCash(); });
+function paintStop() { document.querySelectorAll('#lStop .chip').forEach(b => { const on = Number(b.dataset.v) === stopPct; b.style.borderColor = on ? 'var(--acc)' : ''; b.style.fontWeight = on ? '800' : ''; }); }
+document.querySelectorAll('#lStop .chip').forEach(b => b.onclick = () => { stopPct = Number(b.dataset.v); lDirty = true; paintStop(); });
 document.addEventListener('click', async e => {
   const b = e.target.closest('.coBtn'); if (!b) return;
   const t = b.dataset;
@@ -602,13 +620,15 @@ function paintLive(j) {
   const st = j.settings, r = j.risk;
   if (!lDirty) { // the page refreshes every few seconds: never overwrite what you are in the middle of editing
     $('lOn').checked = st.enabled; $('lPer').value = st.perTrade; $('lDay').value = st.daily;
-    $('lLoss').value = st.maxDailyLoss; $('lOpen').value = st.maxOpen; $('lPct').value = st.maxPctBalance; $('lStreak').value = st.streakLimit; $('lOpenN').value = st.maxOpenBets; cashPct = st.cashOutPct || 0; paintCash();
+    $('lLoss').value = st.maxDailyLoss; $('lOpen').value = st.maxOpen; $('lPct').value = st.maxPctBalance; $('lStreak').value = st.streakLimit; $('lOpenN').value = st.maxOpenBets; cashPct = st.cashOutPct || 0; paintCash(); stopPct = st.stopLossPct || 0; paintStop();
+    $('lAcct').checked = st.accountWide !== false; $('lAuto').checked = !!st.autoTrade; $('lAutoAmt').value = st.autoAmount; $('lAutoEv').value = st.autoMinEvPct; $('lAutoConf').value = st.autoMinConf;
   }
   const signed = x => (x < 0 ? '-' : '+') + money(Math.abs(x));
   let badge = '<span class="badge off">Real orders off</span>';
   if (r.blocked) badge = '<span class="badge bad">Blocked</span><div class="dim" style="margin-bottom:6px">' + esc(r.blocked) + '</div>';
   else if (!st.enabled && j.pausedReason === 'streak') badge = '<span class="badge bad">Paused after a losing streak</span><div class="dim" style="margin-bottom:6px">Tick Allow real orders and Save to resume.</div>';
   else if (st.enabled) badge = '<span class="badge ok">All clear</span>';
+  if (st.autoTrade && st.enabled) badge += '<span class="badge bad" style="margin-left:6px">Auto-trading ON</span>';
   $('lRisk').innerHTML = badge
     + '<div class="rk"><span class="dim">Spent today</span><span>' + money(r.spentToday) + ' of ' + money(st.daily) + '</span></div>'
     + '<div class="rk"><span class="dim">Profit / loss today</span><span class="' + (r.realizedToday < 0 ? 'neg' : r.realizedToday > 0 ? 'pos' : '') + '">' + signed(r.realizedToday) + '</span></div>'
@@ -621,8 +641,9 @@ function paintLive(j) {
   }).join('');
 }
 async function loadLive() { const j = await jsonOf(await authFetch('/api/live/status' + (selKey ? '?key=' + encodeURIComponent(selKey) : ''))); if (j.ok) paintLive(j); }
+$('autoOff').onclick = async () => { const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ autoTrade: false }) })); if (j.ok) { lDirty = false; await refresh(); } };
 $('lSave').onclick = async () => {
-  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value), maxOpenBets: Number($('lOpenN').value), cashOutPct: cashPct }) }));
+  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value), maxOpenBets: Number($('lOpenN').value), cashOutPct: cashPct, stopLossPct: stopPct, accountWide: $('lAcct').checked, autoTrade: $('lAuto').checked, autoAmount: Number($('lAutoAmt').value), autoMinEvPct: Number($('lAutoEv').value), autoMinConf: Number($('lAutoConf').value) }) }));
   if (j.ok) lDirty = false;
   say('lMsg', j.ok ? (j.settings.enabled ? 'Saved. Real orders are ON.' : 'Saved. Real orders are off.') : (j.error || 'Could not save'), j.ok ? 'pos' : 'neg');
   await loadLive(); if (j.ok) await refresh();
