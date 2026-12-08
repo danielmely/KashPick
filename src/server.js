@@ -305,7 +305,7 @@ http.createServer(async (req, res) => {
     if (!authCheck(req, res, { required: true })) return;
     const l = live.load();
     const { openTickers, ...risk } = live.riskStatus(l);
-    return send(res, 200, { ok: true, fit: liveFit(l, { ...risk, openTickers }, url.searchParams.get('key')), settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
+    return send(res, 200, { ok: true, stats: live.realStats(l), fit: liveFit(l, { ...risk, openTickers }, url.searchParams.get('key')), settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
       orders: l.orders.slice(-10).reverse().map(o => ({ ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, count: o.count, limitCents: o.limitCents, status: o.status, fills: o.fills ?? null, spend: o.spend, pnl: o.pnl ?? null, settled: Boolean(o.settled), error: o.error || null })) });
   }
   if (url.pathname === '/api/live/settings' && req.method === 'POST') {

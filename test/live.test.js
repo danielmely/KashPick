@@ -18,7 +18,7 @@ const err = r => (r.ok ? null : r.error);
 test('planOrder: happy path sizes the order from the fresh price', () => {
   const r = plan();
   assert.ok(r.ok);
-  assert.deepEqual({ ...r.order, notional: undefined }, { ticker: 'T1', side: 'yes', count: 10, limitCents: 44, notional: undefined });
+  assert.deepEqual({ ...r.order, notional: undefined }, { ticker: 'T1', side: 'yes', count: 10, limitCents: 44, notional: undefined, estProb: 0.479 });
   assert.ok(r.order.notional <= 5 && r.order.notional > 4.5);
 });
 
@@ -337,4 +337,25 @@ test('a runner-up can be taken as a paper trade by its key', async () => {
     const bad = await fetch(`http://localhost:${PORT}/api/take`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key: 'NOPE:yes', amount: 5 }) });
     assert.equal(bad.status, 409);
   } finally { app.kill(); }
+});
+
+test('realStats: entered and completed real trades roll into running totals', () => {
+  const l = L({ orders: [
+    settledOrder(5.4, NOW - 3 * 3600e3, { fills: 10, spend: 4.6 }),
+    settledOrder(-4.5, NOW - 2 * 3600e3, { fills: 10, spend: 4.5 }),
+    settledOrder(7, Date.UTC(2026, 11, 7, 15), { fills: 12, spend: 5 }),
+    { ...openOrder('OPEN-1', 3), fills: 8, estProb: 0.5 },
+    { ...openOrder('OPEN-2', 2), fills: 5, estProb: 0.6 },
+    { ...openOrder('NOFILL'), status: 'unfilled', spend: 0 },
+  ] });
+  const s = live.realStats(l, NOW);
+  assert.equal(s.entered, 5);
+  assert.deepEqual([s.completed.n, s.completed.wins, s.completed.losses, s.completed.pnl, s.completed.staked], [3, 2, 1, 7.9, 14.1]);
+  assert.equal(s.today.pnl, 0.9);
+  assert.deepEqual([s.open.n, s.open.atRisk, s.open.ifAllWin, s.open.ifAllLose], [2, 5, 8, -5]);
+  assert.equal(s.open.expected, 2, '0.5*8-3 + 0.6*5-2 = 1 + 1');
+  const o1 = s.trades.find(t => t.ticker === 'OPEN-1');
+  assert.deepEqual([o1.contracts, o1.ifWin, o1.ifLose, o1.settled], [8, 5, -3, false]);
+  const noEst = live.realStats(L({ orders: [{ ...openOrder('X', 3), fills: 8 }] }), NOW);
+  assert.equal(noEst.open.expected, null, 'no win-chance on file, no expected value');
 });

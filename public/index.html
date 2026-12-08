@@ -93,6 +93,7 @@
 </section>
 <section class="page" data-page="calc" hidden>
 <div id="calcPick"></div>
+<div id="realCalc"></div>
 <div class="card calc" id="calcCard">
   <div style="font-weight:700">Profit calculator</div>
   <div class="g">
@@ -458,20 +459,42 @@ async function refresh() {
 }
 
 
-let realOpen = [];
+let realOpen = [], realStats = null;
 async function loadOpenReal() {
-  if (!getPass()) { realOpen = []; return; }
+  if (!getPass()) { realOpen = []; realStats = null; return; }
   try {
     const r = await fetch('/api/live/status', { headers: { 'x-passcode': getPass() } });
     const j = r.ok ? await r.json() : null;
     realOpen = j && j.ok ? j.orders.filter(o => !o.settled && ['filled', 'partial', 'submitted', 'unknown'].includes(o.status)) : [];
+    if (j && j.ok) realStats = j.stats;
   } catch { /* keep the last list */ }
+}
+
+function paintRealCalc() {
+  const el = $('realCalc'), st = realStats;
+  const sg = x => (x < 0 ? '-' : '+') + money(Math.abs(x)), cls = x => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
+  const row = (k, v, cl) => '<div class="r"><span>' + k + '</span><b class="' + (cl || '') + '">' + v + '</b></div>';
+  if (!st) { el.innerHTML = '<div class="card calc"><b>Your real trades</b><div class="dim" style="margin-top:6px">Save your passcode on the Connections page and your real trades will total up here automatically.</div></div>'; return; }
+  const d = st.completed, o = st.open;
+  let h = '<div class="card calc"><b>Your real trades</b> <span class="dim">· updates automatically</span>'
+    + row('Completed profit / loss', sg(d.pnl), cls(d.pnl)) + row('Completed trades', d.n + (d.n ? ' (' + d.wins + ' won, ' + d.losses + ' lost)' : ''))
+    + (d.n ? row('Return on money staked', pct(d.staked ? d.pnl / d.staked : null), cls(d.pnl)) : '')
+    + row('Today', sg(st.today.pnl) + ' · ' + st.today.entered + ' entered', cls(st.today.pnl))
+    + '<div style="margin-top:8px" class="dim">Open now</div>'
+    + row('Open trades', o.n) + row('At risk', money(o.atRisk))
+    + (o.n ? row('If all win', sg(o.ifAllWin), 'pos') + row('If all lose', sg(o.ifAllLose), 'neg') + (o.expected != null ? row('Expected at model odds', sg(o.expected), cls(o.expected)) : '') : '')
+    + '</div>';
+  h += st.trades.length ? st.trades.slice(0, 20).map(t => '<div class="card"><div class="row"><div><span class="badge ' + (t.settled ? 'off' : 'bad') + '">' + (t.settled ? 'DONE' : 'OPEN') + '</span> <span class="side ' + esc(t.side) + '">' + esc(t.side.toUpperCase()) + '</span> ' + t.contracts + '× @ ' + (t.entry != null ? c(t.entry) : '—') + '</div>'
+    + (t.settled ? '<div class="' + cls(t.pnl) + '">' + (t.pnl == null ? 'settled' : sg(t.pnl)) + '</div>' : '<div class="dim">win ' + sg(t.ifWin) + ' / lose ' + sg(t.ifLose) + '</div>') + '</div><div class="dim">' + esc(t.label) + '</div></div>').join('')
+    : '<div class="card empty">No real trades yet. They appear here the moment one is entered.</div>';
+  el.innerHTML = h;
 }
 function paintOpen(positions) {
   const paper = positions.filter(x => x.status === 'open');
   const card = (tag, cls, side, line, right, label) => '<div class="card"><div class="row"><div><span class="badge ' + cls + '">' + tag + '</span> <span class="side ' + esc(side) + '">' + esc(side.toUpperCase()) + '</span> ' + line + '</div><div class="dim">' + right + '</div></div><div class="dim">' + esc(label) + '</div></div>';
   const real = realOpen.map(o => card('REAL', 'bad', o.side, (o.fills ?? o.count) + '× @ ' + o.limitCents + 'c', money(o.spend) + ' at risk' + (o.status === 'unknown' ? ' · check Kalshi' : ''), o.label)).join('');
   $('openT').innerHTML = real; $('openH').hidden = !real;
+  paintRealCalc();
   const pp = paper.map(x => card('PAPER', 'off', x.side, x.contracts + '× @ ' + c(x.entry), 'open', x.label)).join('');
   $('openP').innerHTML = pp; $('openPH').hidden = !pp;
 }

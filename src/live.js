@@ -141,7 +141,7 @@ export function planOrder({ pick, amount, quote, settings, spent, balance, risk 
     if (notional > cap + 1e-9) return { ok: false, error: `Over your ${settings.maxPctBalance}% of balance limit ($${cap.toFixed(2)} on a $${balance.toFixed(2)} balance)` };
   }
 
-  return { ok: true, order: { ticker: leg.ticker, side: leg.side, count, limitCents, notional } };
+  return { ok: true, order: { ticker: leg.ticker, side: leg.side, count, limitCents, notional, estProb: pick.estProb } };
 }
 
 // Request body for POST /portfolio/events/orders (V2). Immediate-or-cancel so nothing is left resting after we stop watching.
@@ -174,4 +174,25 @@ export function summarizeResponse(json, o) {
   if (!Number.isFinite(filled)) return { status: 'submitted', fills: null, spend: o.notional, orderId };
   const cents = Number(ord.taker_fill_cost ?? 0) + Number(ord.maker_fill_cost ?? 0) + Number(ord.taker_fees ?? 0) + Number(ord.maker_fees ?? 0);
   return { status: filled === 0 ? 'unfilled' : filled < o.count ? 'partial' : 'filled', fills: filled, spend: Math.round(cents) / 100, orderId };
+}
+
+// Running tally of real trades for the calculator page: entered (open) and completed (settled).
+const r2 = x => Math.round(x * 100) / 100;
+export function realStats(l, now = Date.now()) {
+  const filled = l.orders.filter(o => ['filled', 'partial', 'unknown', 'submitted'].includes(o.status) && (o.spend || 0) > 0);
+  const done = filled.filter(o => o.settled && o.pnl != null);
+  const open = filled.filter(isOpen);
+  const contracts = o => (Number.isFinite(o.fills) && o.fills > 0 ? o.fills : o.count || 0);
+  const day = etDay(now);
+  const sum = (a, f) => r2(a.reduce((t, o) => t + f(o), 0));
+  const view = o => ({ ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, contracts: contracts(o), entry: contracts(o) ? r2(o.spend / contracts(o) * 100) / 100 : null,
+    spend: o.spend, settled: Boolean(o.settled), pnl: o.pnl ?? null, ifWin: r2(contracts(o) - o.spend), ifLose: r2(-o.spend), status: o.status });
+  return {
+    entered: filled.length,
+    completed: { n: done.length, wins: done.filter(o => o.pnl > 0).length, losses: done.filter(o => o.pnl <= 0).length, staked: sum(done, o => o.spend), pnl: sum(done, o => o.pnl) },
+    today: { pnl: sum(done.filter(o => etDay(o.settledAt) === day), o => o.pnl), entered: filled.filter(o => etDay(o.ts) === day).length },
+    open: { n: open.length, atRisk: sum(open, o => o.spend), ifAllWin: sum(open, o => contracts(o) - o.spend), ifAllLose: sum(open, o => -o.spend),
+      expected: open.every(o => Number.isFinite(o.estProb)) ? sum(open, o => o.estProb * contracts(o) - o.spend) : null },
+    trades: [...open.map(view), ...done.slice().sort((a, b) => b.settledAt - a.settledAt).slice(0, 20).map(view)],
+  };
 }
