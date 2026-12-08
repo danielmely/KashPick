@@ -30,11 +30,10 @@ test('shouldAlert: threshold, pair override, disabled, dedupe, cooldown, daily c
   tg.markSent(st, tg.keyOf(pick()), now);
   assert.ok(!tg.shouldAlert(pick(), now + 3600e3, st, cfg), 'same pick within 6h');
   const other = pick({ legs: [{ ...pick().legs[0], ticker: 'T2' }] });
-  assert.ok(!tg.shouldAlert(other, now + 2 * 60e3, st, cfg), 'global cooldown');
-  assert.ok(tg.shouldAlert(other, now + 4 * 60e3, st, cfg), 'new pick after cooldown');
+  assert.ok(tg.shouldAlert(other, now + 1000, st, cfg), 'a different bet alerts immediately, no gap');
   assert.ok(tg.shouldAlert(pick(), now + 7 * 3600e3, st, cfg), 'same pick again after 6h');
 
-  const busy = { day: '2026-12-08', n: 30, lastAt: 0, sent: {} };
+  const busy = { day: '2026-12-08', n: 200, lastAt: 0, sent: {} };
   assert.ok(!tg.shouldAlert(pick(), now, busy, cfg), 'daily cap');
   assert.ok(tg.shouldAlert(pick(), now + 24 * 3600e3, busy, cfg), 'cap resets next day');
 });

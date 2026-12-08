@@ -48,7 +48,7 @@ export function formatAlert(pick, { appUrl = '' } = {}) {
 
 export const DEFAULTS = { enabled: true, minEv: 0.04 };
 const HOUR = 3600e3;
-const COOLDOWN = 3 * 60e3, SAME_PICK = 6 * HOUR, DAILY_CAP = 30;
+const SAME_PICK = 6 * HOUR, DAILY_CAP = 200; // no gap between different bets; the cap is only a flood guard
 
 // Why an alert would or would not go out right now. `send` is true only when it should.
 export function alertDecision(pick, now, st, cfg = DEFAULTS) {
@@ -57,7 +57,6 @@ export function alertDecision(pick, now, st, cfg = DEFAULTS) {
   if (!(pick.type === 'pair' || pick.ev >= cfg.minEv)) return { send: false, reason: `Best bet is +${(pick.ev * 100).toFixed(1)}%, under your alert minimum of ${(cfg.minEv * 100).toFixed(1)}%` };
   const k = keyOf(pick);
   if (st.sent?.[k] && now - st.sent[k] < SAME_PICK) return { send: false, reason: 'Already alerted about this bet in the last 6 hours' };
-  if (now - (st.lastAt || 0) < COOLDOWN) return { send: false, reason: 'Waiting out the 3-minute gap since the last alert' };
   const day = new Date(now).toISOString().slice(0, 10);
   if (st.day === day && (st.n || 0) >= DAILY_CAP) return { send: false, reason: `Daily limit of ${DAILY_CAP} alerts reached` };
   return { send: true, reason: 'Sending' };
