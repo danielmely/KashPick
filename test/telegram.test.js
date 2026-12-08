@@ -50,10 +50,15 @@ test('formatAlert is short, readable, and has no secrets', () => {
 
 function startFakeTelegram() {
   const msgs = [];
+  const fake = { updates: [] };
   const srv = http.createServer((req, res) => {
     let body = '';
     req.on('data', c => body += c);
     req.on('end', () => {
+      if (req.url.startsWith(`/bot${TOKEN}/getUpdates`)) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        return res.end(JSON.stringify({ ok: true, result: fake.updates }));
+      }
       const ok = req.url === `/bot${TOKEN}/sendMessage`;
       const j = body ? JSON.parse(body) : {};
       if (ok) msgs.push(j);
@@ -61,7 +66,7 @@ function startFakeTelegram() {
       res.end(JSON.stringify(ok ? { ok: true, result: {} } : { ok: false, error_code: 401, description: 'Unauthorized' }));
     });
   });
-  return new Promise(r => srv.listen(0, () => r({ srv, msgs, port: srv.address().port })));
+  return new Promise(r => srv.listen(0, () => { fake.srv = srv; fake.msgs = msgs; fake.port = srv.address().port; r(fake); }));
 }
 
 async function startApp(env) {
@@ -157,5 +162,36 @@ test('env-configured Telegram works with no passcode and no saved file', async (
     await wait(3500);
     assert.equal(fake.msgs.filter(m => /net after fees/.test(m.text)).length, 1);
     assert.equal(fake.msgs[0].chat_id, '555000111');
+  } finally { app.kill(); fake.srv.close(); }
+});
+
+test('connect without a chat ID finds it from the bot, and explains when nobody has pressed Start', async () => {
+  const fake = await startFakeTelegram();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-'));
+  const PORT = 4800 + Math.floor(Math.random() * 100);
+  const app = await startApp({ PORT: String(PORT), DATA_DIR: dir, APP_PASSCODE: 'letmein', TELEGRAM_API_BASE: `http://localhost:${fake.port}` });
+  const connect = async body => {
+    const r = await fetch(`http://localhost:${PORT}/api/telegram/connect`, { method: 'POST', headers: { 'x-passcode': 'letmein', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: r.status, json: await r.json() };
+  };
+  try {
+    // nobody has messaged the bot yet
+    const none = await connect({ token: TOKEN });
+    assert.equal(none.status, 400);
+    assert.match(none.json.error, /press Start/);
+    assert.ok(!fs.existsSync(path.join(dir, 'telegram.enc')));
+
+    // group chats are ignored; the latest private chat wins
+    fake.updates = [
+      { message: { chat: { id: 111111111, type: 'private', first_name: 'Old' } } },
+      { message: { chat: { id: -100999999999, type: 'group' } } },
+      { message: { chat: { id: 777000111, type: 'private', first_name: 'Danny' } } },
+    ];
+    const ok = await connect({ token: TOKEN });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.discovered, true);
+    assert.equal(ok.json.chatHint, '0111');
+    assert.equal(fake.msgs.at(-1).chat_id, '777000111');
+    assert.ok(!JSON.stringify(ok.json).includes('AAEhBOweik6'));
   } finally { app.kill(); fake.srv.close(); }
 });

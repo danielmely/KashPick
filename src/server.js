@@ -146,14 +146,23 @@ http.createServer(async (req, res) => {
     if (!authCheck(req, res, { required: true })) return;
     try {
       const b = JSON.parse(await readBody(req, 4096));
-      const token = String(b.token || '').trim(), chatId = String(b.chatId || '').trim();
+      const token = String(b.token || '').trim();
+      let chatId = String(b.chatId || '').trim();
       if (!tg.validToken(token)) return send(res, 400, { ok: false, error: 'That does not look like a bot token (it looks like 123456789:ABC...)' });
+      let discovered = false;
+      if (!chatId) {
+        const d = await tg.discoverChatId(token);
+        if (!d.ok) return send(res, 400, { ok: false, error: d.error === 'none'
+          ? 'No chat found yet. Open your bot in Telegram, press Start (or send it any message), then tap Connect again.'
+          : `Telegram said: ${d.error}` });
+        chatId = d.chatId; discovered = true;
+      }
       if (!tg.validChat(chatId)) return send(res, 400, { ok: false, error: 'Chat ID should be a number like 123456789' });
       const t = await tg.sendMessage(token, chatId, '✅ KashPick is connected. You will get a message here when a good bet comes up.');
       if (!t.ok) return send(res, 400, { ok: false, error: `Telegram said: ${t.error}. Make sure you pressed Start on the bot first.` });
       vault.save(PASSCODE, { token, chatId }, 'telegram', chatId.slice(-4));
       tgCache = { token, chatId, source: 'saved' };
-      return send(res, 200, { ok: true, configured: true, chatHint: chatId.slice(-4) });
+      return send(res, 200, { ok: true, configured: true, chatHint: chatId.slice(-4), discovered });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
   if (url.pathname === '/api/telegram/settings' && req.method === 'POST') {

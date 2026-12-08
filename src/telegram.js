@@ -21,6 +21,19 @@ export async function sendMessage(token, chatId, text, { fetchImpl = fetch } = {
   } catch { return { ok: false, error: 'Could not reach Telegram' }; } // never echo the token
 }
 
+// Find the private chat that last messaged the bot (so the user only has to press Start and paste the token).
+export async function discoverChatId(token, { fetchImpl = fetch } = {}) {
+  try {
+    const r = await fetchImpl(`${BASE()}/bot${token}/getUpdates?limit=50&allowed_updates=%5B%22message%22%5D`, { signal: AbortSignal.timeout(15000) });
+    const j = await r.json().catch(() => ({}));
+    if (!j.ok) return { ok: false, error: j.description ? String(j.description).slice(0, 120) : `HTTP ${r.status}` };
+    const chats = (j.result || []).map(u => u.message?.chat).filter(c => c && c.type === 'private');
+    const last = chats[chats.length - 1];
+    if (!last) return { ok: false, error: 'none' };
+    return { ok: true, chatId: String(last.id), name: last.first_name || last.username || '' };
+  } catch { return { ok: false, error: 'Could not reach Telegram' }; }
+}
+
 export const keyOf = pick => pick.legs.map(l => `${l.ticker}:${l.side}`).join('|');
 
 export function formatAlert(pick, { appUrl = '' } = {}) {
