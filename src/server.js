@@ -10,6 +10,7 @@ import * as vault from './vault.js';
 import * as tg from './telegram.js';
 import { parsePrivateKey, getBalance, authedPost, authedGet } from './kalshiAuth.js';
 import * as live from './live.js';
+import * as filters from './filters.js';
 import { loadSample, runBacktest } from './backtest.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +22,7 @@ const PASSCODE = process.env.APP_PASSCODE || '';
 const ORDER_PATH = process.env.KALSHI_ORDER_PATH || '/portfolio/events/orders';
 let liveBusy = false;
 
+filters.apply(filters.load());
 const state = { lastCheckAt: null, lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: null, top: [], error: null };
 
 async function loadMarkets() {
@@ -451,6 +453,18 @@ http.createServer(async (req, res) => {
       if (![0, 50, 75].includes(sellPct)) return send(res, 400, { ok: false, error: 'Sell target must be off, 50% or 75%' });
       runBacktestJob({ days, stake, minEv, maxEvents, sellPct });
       return send(res, 200, { ok: true });
+    } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
+  }
+  if (url.pathname === '/api/filters' && req.method === 'GET') return send(res, 200, { ok: true, settings: filters.load(), defaults: filters.DEFAULTS });
+  if (url.pathname === '/api/filters' && req.method === 'POST') {
+    if (!authCheck(req, res, { required: true })) return;
+    try {
+      const b = JSON.parse(await readBody(req, 1024));
+      const v = b.reset ? { settings: { ...filters.DEFAULTS } } : filters.validate(b, filters.load());
+      if (v.error) return send(res, 400, { ok: false, error: v.error });
+      filters.save(v.settings); filters.apply(v.settings);
+      if (universe.size) { const now = Date.now(); publish(scoreMarkets([...universe.values()], now), now); } // show the new best bet right away
+      return send(res, 200, { ok: true, settings: v.settings });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
   if (url.pathname === '/api/live/status' && req.method === 'GET') {

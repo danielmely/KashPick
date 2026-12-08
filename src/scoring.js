@@ -18,6 +18,9 @@ export const CFG = {
   maxCloseHours: 48,
   kellyFraction: 0.25,
   maxStakeFrac: 0.05,
+  minWinPct: 0,         // minimum profit if the bet wins, as a fraction of cost (0 = no limit)
+  minConf: 0,           // minimum confidence (0-1)
+  allowPairs: true,     // allow two-leg locks as the best bet
 };
 
 export const fee = (p, rate = CFG.feeRate) => rate * p * (1 - p);
@@ -123,7 +126,7 @@ export function scoreMarkets(markets, now = Date.now()) {
   });
   const ladders = buildLadders(markets);
   const shifts = ladderShifts(ladders, now);
-  const cands = [...arbCandidates(ladders, now)];
+  const cands = CFG.allowPairs ? [...arbCandidates(ladders, now)] : [];
 
   for (const m of ok) {
     const md = mid(m);
@@ -131,6 +134,7 @@ export function scoreMarkets(markets, now = Date.now()) {
     const lad = shifts.get(m.ticker) || 0;
     const fairYes = clamp(md + cal + lad, 0.01, 0.99);
     const confidence = 0.4 + (lad ? 0.2 : 0);
+    if (confidence < CFG.minConf) continue;
     for (const side of ['yes', 'no']) {
       const leg = legOf(m, side);
       if (leg.price < CFG.minAsk || leg.price > CFG.maxAsk) continue;
@@ -139,6 +143,7 @@ export function scoreMarkets(markets, now = Date.now()) {
       const edge = q - cost;
       const ev = edge / cost;
       if (ev < CFG.minEv) continue;
+      if (CFG.minWinPct && (1 - cost) / cost < CFG.minWinPct) continue;
       const kelly = edge / (1 - cost);
       const signals = ['calibration'].concat(lad ? ['ladder'] : []);
       const mSide = side === 'yes' ? md : 1 - md;

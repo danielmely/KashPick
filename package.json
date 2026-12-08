@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "mock": "MOCK=1 node src/server.js",
-    "test": "node --test test/scoring.test.js test/connect.test.js test/telegram.test.js test/live.test.js test/backtest.test.js"
+    "test": "node --test test/scoring.test.js test/connect.test.js test/telegram.test.js test/live.test.js test/backtest.test.js test/filters.test.js"
   },
   "engines": { "node": ">=20" }
 }

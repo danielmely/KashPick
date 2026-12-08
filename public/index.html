@@ -68,6 +68,7 @@
 <nav class="drawer" id="drawer" aria-label="Menu">
   <div class="dTitle">KashPick</div>
   <button class="nav" data-go="home">Best bet</button>
+  <button class="nav" data-go="filt">Best bet filters</button>
   <button class="nav" data-go="calc">Profit calculator</button>
   <button class="nav" data-go="risk" id="navRisk">Risk management</button>
   <button class="nav" data-go="conn" id="kBtn">Connections</button>
@@ -197,7 +198,7 @@
 </section>
 <section class="page" data-page="bt" hidden>
 <div class="card calc">
-  <div class="dim">Replays the scoring engine on markets that already settled, taking the single best bet every 3 hours, and checks it against what really happened.</div>
+  <div class="dim">Replays the scoring engine (with your Best bet filters) on markets that already settled, taking the single best bet every 3 hours, and checks it against what really happened.</div>
   <div class="g">
     <div><label>Days back</label><input id="bDays" type="number" inputmode="numeric" min="1" max="180" step="1" value="30"></div>
     <div><label>Bet size ($)</label><input id="bStake" type="number" inputmode="decimal" min="1" step="1" value="10"></div>
@@ -212,6 +213,31 @@
   <div class="dim" id="bMsg" style="margin-top:8px"></div>
 </div>
 <div id="bOut"></div>
+</section>
+<section class="page" data-page="filt" hidden>
+<div class="card">
+  <div class="dim">Choose what counts as a best bet. These rules apply to the best bet and runner-ups on the home page, to auto-trading and to the backtest. Tighter rules mean fewer bets, and sometimes none.</div>
+  <div class="dim" style="margin-top:10px">Minimum expected profit (%) &mdash; the model's estimated net return after fees</div>
+  <input class="field" id="fEv" type="number" inputmode="decimal" min="0" max="50" step="0.5">
+  <div class="dim">Minimum profit if it wins (%) &mdash; payout on what you pay, after fees (0 = no limit)</div>
+  <input class="field" id="fWin" type="number" inputmode="decimal" min="0" max="500" step="5">
+  <div class="dim">Minimum confidence (%) &mdash; 40 = price model only, 60 = also a ladder signal, 100 = locks</div>
+  <input class="field" id="fConf" type="number" inputmode="numeric" min="0" max="100" step="5">
+  <div class="dim">Lowest price you will pay (cents)</div>
+  <input class="field" id="fLo" type="number" inputmode="numeric" min="1" max="50" step="1">
+  <div class="dim">Highest price you will pay (cents)</div>
+  <input class="field" id="fHi" type="number" inputmode="numeric" min="50" max="99" step="1">
+  <div class="dim">Closes within (hours, 1&ndash;48)</div>
+  <input class="field" id="fHrs" type="number" inputmode="numeric" min="1" max="48" step="1">
+  <div class="dim">Widest bid/ask gap (cents)</div>
+  <input class="field" id="fSp" type="number" inputmode="numeric" min="1" max="20" step="1">
+  <div class="dim">Minimum 24-hour trading (contracts)</div>
+  <input class="field" id="fVol" type="number" inputmode="numeric" min="0" step="50">
+  <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="fPair"> Allow two-leg locks as the best bet (paper only)</label>
+  <button class="btn2" id="fSave" style="margin-top:10px">Save</button>
+  <button class="btn2" id="fReset" style="margin-top:6px">Reset to defaults</button>
+  <div class="dim" id="fMsg" style="margin-top:8px"></div>
+</div>
 </section>
 <section class="page" data-page="paper" hidden>
 <div class="card"><div class="stats" id="stats"></div></div>
@@ -257,7 +283,7 @@ function candHtml(p, best) {
   </div>`;
 }
 
-const PAGES = { home: 'Best bet', calc: 'Profit calculator', bt: 'Backtest', risk: 'Risk management', conn: 'Connections', paper: 'Paper trades' };
+const PAGES = { home: 'Best bet', calc: 'Profit calculator', bt: 'Backtest', filt: 'Best bet filters', risk: 'Risk management', conn: 'Connections', paper: 'Paper trades' };
 let page = 'home';
 function openMenu(o) { $('drawer').classList.toggle('open', o); $('scrim').hidden = !o; }
 function go(name) {
@@ -271,6 +297,7 @@ function go(name) {
   window.scrollTo(0, 0);
   if (name === 'conn' && typeof loadStatus === 'function') loadStatus();
   if (name === 'risk' && typeof loadLive === 'function') loadLive();
+  if (name === 'filt' && typeof loadFilters === 'function') loadFilters();
   if (name === 'bt' && typeof btPoll === 'function' && getPass()) btPoll();
 }
 $('menuBtn').onclick = () => openMenu(true); $('scrim').onclick = () => openMenu(false);
@@ -631,6 +658,22 @@ $('tDisc').onclick = async () => {
   const j = await jsonOf(await authFetch('/api/telegram/disconnect', { method: 'POST' }));
   if (j.ok) { showT(false); say('tMsg', 'Disconnected. Token deleted from the server.', 'pos'); }
 };
+
+// ---- Best bet filters ----
+let fDirty = false;
+['fEv','fWin','fConf','fLo','fHi','fHrs','fSp','fVol','fPair'].forEach(id => $(id).addEventListener('input', () => { fDirty = true; }));
+function paintFilters(f) {
+  $('fEv').value = f.minEvPct; $('fWin').value = f.minWinPct; $('fConf').value = f.minConfPct; $('fLo').value = f.minPriceC; $('fHi').value = f.maxPriceC;
+  $('fHrs').value = f.maxHours; $('fSp').value = f.maxSpreadC; $('fVol').value = f.minVolume; $('fPair').checked = f.allowPairs; fDirty = false;
+}
+async function loadFilters() { const j = await jsonOf(await fetch('/api/filters')); if (j.ok) paintFilters(j.settings); }
+async function saveFilters(body) {
+  const j = await jsonOf(await authFetch('/api/filters', { method: 'POST', body: JSON.stringify(body) }));
+  if (j.ok) { paintFilters(j.settings); say('fMsg', 'Saved. The best bet now follows these rules.', 'pos'); await refresh(); } else say('fMsg', j.error || 'Could not save', 'neg');
+}
+$('fSave').onclick = () => saveFilters({ minEvPct: Number($('fEv').value), minWinPct: Number($('fWin').value), minConfPct: Number($('fConf').value), minPriceC: Number($('fLo').value), maxPriceC: Number($('fHi').value),
+  maxHours: Number($('fHrs').value), maxSpreadC: Number($('fSp').value), minVolume: Number($('fVol').value), allowPairs: $('fPair').checked });
+$('fReset').onclick = () => saveFilters({ reset: true });
 
 // ---- Real orders ----
 function paintLive(j) {

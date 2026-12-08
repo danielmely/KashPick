@@ -29,3 +29,7 @@ Risk management → Auto cash-out (Off / 50% / 75%): when an open real bet is wo
 ## Auto-trading and whole-account rules
 
 Both are on the Risk page. **Auto-trading** (off by default) places single bets that clear your minimum return and confidence, up to the auto amount, inside every limit, with no confirmation tap; it never re-enters a market it already traded and switches itself off if an order cannot be confirmed. A red banner on the home page has a Turn off button. **Stop-loss** sells a bet that is down 30% or 50% after fees. **Apply to every bet on my account** (on by default) reads your Kalshi positions every 15 seconds and adopts bets placed outside KashPick, so they count toward the open-bets and exposure limits and the cash-out and stop-loss rules sell them too. Turn it off to cover only KashPick's own bets.
+
+## Best bet filters
+
+The "Best bet filters" page sets what counts as a best bet: minimum expected profit, minimum profit if it wins, minimum confidence, price range, time to close (up to 48h), widest bid/ask gap, minimum 24h trading, and whether two-leg locks are allowed. Saved in `filters.json` under DATA_DIR and applied to the shared scoring config, so the home page, runner-ups, auto-trading and the backtest all follow them (the backtest's own "Min net return" box overrides the expected-profit setting for that run).
