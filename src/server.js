@@ -100,6 +100,64 @@ async function settleLiveOrders() {
   if (c) for (const e of events) await tg.sendMessage(c.token, c.chatId, e.text);
 }
 
+
+// ---- Cash out: sell an open real position back to the market (manual button or automatic target) ----
+const quotes = new Map();     // ticker -> latest quote seen for a held market
+const cashing = new Set();    // order ids with a sell in flight
+async function cashOutOrder(id, { auto = false } = {}) {
+  if (cashing.has(id)) return { ok: false, error: 'A sell for this trade is already in progress' };
+  cashing.add(id);
+  try {
+    const creds = vault.load(PASSCODE);
+    if (!creds) return { ok: false, error: 'Connect your Kalshi key first' };
+    const key = crypto.createPrivateKey(creds.pem);
+    const l = live.load(), o = l.orders.find(x => x.id === id);
+    if (!o || !live.isOpen(o)) return { ok: false, error: 'That trade is not open' };
+    if (!(o.fills > 0)) return { ok: false, error: 'This trade has no confirmed fill. Check it in Kalshi.' };
+    if (o.cashOutState === 'unknown') return { ok: false, error: 'An earlier sell could not be confirmed. Check Kalshi before selling again.' };
+    let q;
+    try { q = await fetchQuote(o.ticker); } catch { return { ok: false, error: 'Could not get a fresh price. Nothing was sold.' }; }
+    const v = live.cashOutValue(o, q);
+    if (!v) return { ok: false, error: 'Nobody is bidding right now. Nothing was sold.' };
+    if (auto && v.ret < l.settings.cashOutPct / 100) return { ok: false, skipped: true };
+    o.cashOutTryAt = Date.now(); live.save(l); // write-ahead, and the pause between automatic tries
+    let json;
+    try { json = await authedPost(creds.keyId, key, ORDER_PATH, live.cashOutBody(o, q, crypto.randomUUID())); }
+    catch (e) {
+      if (e.status >= 400 && e.status < 500) { o.cashOutError = e.message; live.save(l); return { ok: false, error: `Kalshi did not take the sell order (${e.message}). Nothing was sold.` }; }
+      o.cashOutState = 'unknown'; live.save(l);
+      return { ok: false, error: `Could not confirm the sell (${e.message || 'no response'}). Check Kalshi before trying again.` };
+    }
+    const r = live.applyCashOut(l, o, json, Date.now(), auto);
+    live.save(l);
+    if (r.status === 'unfilled') return { ok: false, error: 'Not sold: no buyer at that price right now. Try again in a moment.' };
+    const c = tgCreds();
+    if (c) tg.sendMessage(c.token, c.chatId, `💰 ${auto ? 'Auto cash-out' : 'Cashed out'}: ${o.label || o.ticker}\n${r.sold} contracts for $${r.proceeds.toFixed(2)} (${r.pnl >= 0 ? '+' : '−'}$${Math.abs(r.pnl).toFixed(2)})${r.status === 'partial' ? ' — only part sold, the rest is still open' : ''}`).catch(() => {});
+    return { ok: true, ...r };
+  } finally { cashing.delete(id); }
+}
+
+let cashChecking = false;
+async function cashOutWatch() {
+  if (cashChecking || (MOCK && !process.env.KALSHI_BASE)) return;
+  cashChecking = true;
+  try {
+    const l = live.load();
+    const open = l.orders.filter(o => live.isOpen(o) && o.fills > 0);
+    if (!open.length) return;
+    const fresh = await fetchMarketsByTickers([...new Set(open.map(o => o.ticker))]);
+    for (const f of fresh) quotes.set(f.ticker, { yesBid: f.yesBid, noBid: f.noBid, yesAsk: f.yesAsk, at: Date.now() });
+    const pct = l.settings.cashOutPct;
+    if (!(pct > 0)) return;
+    for (const o of open) {
+      if (o.cashOutState === 'unknown' || Date.now() - (o.cashOutTryAt || 0) < 30000) continue;
+      const v = live.cashOutValue(o, quotes.get(o.ticker));
+      if (v && v.ret >= pct / 100) await cashOutOrder(o.id, { auto: true });
+    }
+  } catch (e) { console.error('cash-out watch failed:', e.message); }
+  finally { cashChecking = false; }
+}
+
 let universe = new Map(), scanning = false, checking = false;
 
 function publish(res, now) {
@@ -305,7 +363,9 @@ http.createServer(async (req, res) => {
     if (!authCheck(req, res, { required: true })) return;
     const l = live.load();
     const { openTickers, ...risk } = live.riskStatus(l);
-    return send(res, 200, { ok: true, stats: live.realStats(l), fit: liveFit(l, { ...risk, openTickers }, url.searchParams.get('key')), settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
+    const stats = live.realStats(l);
+    for (const t of stats.trades) if (!t.settled) { const q = quotes.get(t.ticker), o = l.orders.find(x => x.id === t.id); const v = q && Date.now() - q.at < 120000 ? live.cashOutValue(o, q) : null; if (v) t.cashOut = { value: v.proceeds, ret: v.ret, pnl: v.pnl }; }
+    return send(res, 200, { ok: true, stats, fit: liveFit(l, { ...risk, openTickers }, url.searchParams.get('key')), settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
       orders: l.orders.slice(-10).reverse().map(o => ({ ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, count: o.count, limitCents: o.limitCents, status: o.status, fills: o.fills ?? null, spend: o.spend, pnl: o.pnl ?? null, settled: Boolean(o.settled), error: o.error || null })) });
   }
   if (url.pathname === '/api/live/settings' && req.method === 'POST') {
@@ -319,6 +379,15 @@ http.createServer(async (req, res) => {
       if (v.settings.enabled && !l.settings.enabled) { l.pausedReason = null; l.streakResetAt = Date.now(); }
       l.settings = v.settings; live.save(l);
       return send(res, 200, { ok: true, settings: l.settings, spentToday: live.spentToday(l) });
+    } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
+  }
+  if (url.pathname === '/api/live/cashout' && req.method === 'POST') {
+    if (!authCheck(req, res, { required: true })) return;
+    try {
+      const b = JSON.parse(await readBody(req, 1024));
+      if (b.confirm !== true) return send(res, 400, { ok: false, error: 'Confirmation required' });
+      const r = await cashOutOrder(String(b.id || ''), { auto: false });
+      return send(res, r.ok ? 200 : 400, r);
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
   if (url.pathname === '/api/live/order' && req.method === 'POST') {
@@ -385,3 +454,4 @@ http.createServer(async (req, res) => {
 scan();
 setInterval(scan, SCAN_MS);
 setInterval(quickCheck, CHECK_MS);
+setInterval(cashOutWatch, CHECK_MS);

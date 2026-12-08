@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fee } from './scoring.js';
 
 export const LIMITS = { perTradeHard: 100, dailyHard: 500, lossHard: 500, openHard: 1000, pctMin: 1, pctMax: 25, streakMax: 10, openBetsMax: 10, slip: 0.02, minCloseMin: 10 };
-export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3, maxOpenBets: 10 };
+export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3, maxOpenBets: 10, cashOutPct: 0 };
 const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'live.json');
 
 export function load() {
@@ -44,6 +44,11 @@ export function validateSettings(inp, cur) {
       return { error: unit === '$' ? `${label} must be between $${min} and $${max}` : unit === '%' ? `${label} must be between ${min}% and ${max}%` : `${label} must be a whole number from ${min} to ${max}` };
     }
     out[k] = Math.round(v * 100) / 100;
+  }
+  if (inp.cashOutPct !== undefined) {
+    const v = Number(inp.cashOutPct);
+    if (!(v === 0 || (Number.isFinite(v) && v >= 5 && v <= 500))) return { error: 'Cash out target must be Off, or between 5% and 500%' };
+    out.cashOutPct = v;
   }
   if (out.perTrade > out.daily) return { error: 'Per-order limit cannot be higher than the daily limit' };
   if (out.perTrade > out.maxOpen) return { error: 'Open exposure limit cannot be lower than the per-order limit' };
@@ -185,7 +190,7 @@ export function realStats(l, now = Date.now()) {
   const contracts = o => (Number.isFinite(o.fills) && o.fills > 0 ? o.fills : o.count || 0);
   const day = etDay(now);
   const sum = (a, f) => r2(a.reduce((t, o) => t + f(o), 0));
-  const view = o => ({ ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, contracts: contracts(o), entry: contracts(o) ? r2(o.spend / contracts(o) * 100) / 100 : null,
+  const view = o => ({ id: o.id, cashed: o.result === 'cashed', ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, contracts: contracts(o), entry: contracts(o) ? r2(o.spend / contracts(o) * 100) / 100 : null,
     spend: o.spend, settled: Boolean(o.settled), pnl: o.pnl ?? null, ifWin: r2(contracts(o) - o.spend), ifLose: r2(-o.spend), status: o.status });
   return {
     entered: filled.length,
@@ -195,4 +200,47 @@ export function realStats(l, now = Date.now()) {
       expected: open.every(o => Number.isFinite(o.estProb)) ? sum(open, o => o.estProb * contracts(o) - o.spend) : null },
     trades: [...open.map(view), ...done.slice().sort((a, b) => b.settledAt - a.settledAt).slice(0, 20).map(view)],
   };
+}
+
+// ---- cash out: sell an open position back to the market ----
+const validPx = x => typeof x === 'number' && Number.isFinite(x) && x > 0 && x < 1;
+const contractsOf = o => (Number.isFinite(o.fills) && o.fills > 0 ? o.fills : 0);
+
+// What the position would return if sold right now at the best bid, after the exit fee. Null when there is no usable bid.
+export function cashOutValue(o, q) {
+  const n = contractsOf(o);
+  if (!n || !(o.spend > 0) || !q) return null;
+  const bid = o.side === 'yes' ? q.yesBid : q.noBid;
+  if (!validPx(bid)) return null;
+  const proceeds = n * (bid - fee(bid));
+  return { bid, proceeds: Math.round(proceeds * 100) / 100, ret: (proceeds - o.spend) / o.spend, pnl: Math.round((proceeds - o.spend) * 100) / 100 };
+}
+
+// V2 orders are YES-leg only: selling YES is "ask"; closing a NO holding means buying YES ("bid"). reduce_only means it can never open a new position.
+// The limit sits 1c through the bid so a fill-or-cancel order still fills if the price ticks a little.
+export function cashOutBody(o, q, clientOrderId) {
+  const n = contractsOf(o);
+  const yes = o.side === 'yes';
+  const px = yes ? Math.max(0.01, Math.round((q.yesBid - 0.01) * 100) / 100) : Math.min(0.99, Math.round(((1 - q.noBid) + 0.01) * 100) / 100);
+  return { ticker: o.ticker, side: yes ? 'ask' : 'bid', count: n.toFixed(2), price: px.toFixed(2), time_in_force: 'immediate_or_cancel',
+    self_trade_prevention_type: 'taker_at_cross', reduce_only: true, client_order_id: clientOrderId };
+}
+
+// Book the result of a cash-out response onto the ledger. A partial fill splits the order: the sold part is settled, the rest stays open.
+export function applyCashOut(l, o, json, now = Date.now(), auto = false) {
+  const sold = Number(json?.fill_count);
+  if (!Number.isFinite(sold) || sold <= 0) return { status: 'unfilled', sold: 0 };
+  const n = contractsOf(o), part = Math.min(sold, n);
+  const avg = Number(json.average_fill_price), feePer = Number(json.average_fee_paid ?? 0);
+  const price = o.side === 'yes' ? avg : 1 - avg;
+  const proceeds = Math.round(part * ((Number.isFinite(price) ? price : 0) - (Number.isFinite(feePer) ? feePer : 0)) * 100) / 100;
+  const spendPart = Math.round(o.spend * (part / n) * 100) / 100;
+  const pnl = Math.round((proceeds - spendPart) * 100) / 100;
+  if (part >= n - 1e-6) {
+    Object.assign(o, { settled: true, settledAt: now, result: 'cashed', pnl, cashOut: { ts: now, auto, proceeds, fills: part } });
+    return { status: 'closed', sold: part, proceeds, pnl };
+  }
+  l.orders.push({ ...o, id: (o.id || 'x') + '-cash', fills: part, spend: spendPart, settled: true, settledAt: now, result: 'cashed', pnl, cashOut: { ts: now, auto, proceeds, fills: part } });
+  o.fills = Math.round((n - part) * 100) / 100; o.spend = Math.round((o.spend - spendPart) * 100) / 100;
+  return { status: 'partial', sold: part, proceeds, pnl };
 }

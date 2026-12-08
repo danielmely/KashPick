@@ -122,6 +122,9 @@
   <input class="field" id="lLoss" type="number" inputmode="decimal" min="1" max="500" step="1">
   <div class="dim">Max open exposure ($) &mdash; total at risk in unsettled orders</div>
   <input class="field" id="lOpen" type="number" inputmode="decimal" min="1" max="1000" step="1">
+  <div class="dim">Auto cash-out: sell an open real bet when it is up this much (after fees)</div>
+  <div class="chips" id="lCash" style="margin-top:6px"><button class="chip" data-v="0">Off</button><button class="chip" data-v="50">50%</button><button class="chip" data-v="75">75%</button></div>
+  <div class="dim" style="margin-bottom:10px">Sells at the current best bid, checked every 5 seconds. It works even if new orders are switched off, and you get a Telegram message each time.</div>
   <div class="dim">Max real bets open at once (1&ndash;10)</div>
   <input class="field" id="lOpenN" type="number" inputmode="numeric" min="1" max="10" step="1">
   <div class="dim">Max per order as % of your Kalshi balance</div>
@@ -470,6 +473,20 @@ async function loadOpenReal() {
   } catch { /* keep the last list */ }
 }
 
+
+let cashPct = 0, lDirty = false;
+['lOn', 'lPer', 'lDay', 'lLoss', 'lOpen', 'lPct', 'lStreak', 'lOpenN'].forEach(id => $(id).addEventListener('input', () => { lDirty = true; }));
+function paintCash() { document.querySelectorAll('#lCash .chip').forEach(b => { const on = Number(b.dataset.v) === cashPct; b.style.borderColor = on ? 'var(--acc)' : ''; b.style.fontWeight = on ? '800' : ''; }); }
+document.querySelectorAll('#lCash .chip').forEach(b => b.onclick = () => { cashPct = Number(b.dataset.v); lDirty = true; paintCash(); });
+document.addEventListener('click', async e => {
+  const b = e.target.closest('.coBtn'); if (!b) return;
+  const t = b.dataset;
+  if (!confirm('Sell this bet now at the current price?\n\n' + t.label + '\nAbout ' + t.value + ' back (' + t.pnl + ').\n\nThis uses your real Kalshi account.')) return;
+  b.disabled = true; b.textContent = 'Selling…';
+  const j = await jsonOf(await authFetch('/api/live/cashout', { method: 'POST', body: JSON.stringify({ id: t.id, confirm: true }) }));
+  alert(j.ok ? 'Sold ' + j.sold + ' contracts for ' + money(j.proceeds) + (j.status === 'partial' ? ' (only part sold; the rest is still open)' : '') : (j.error || 'Could not sell'));
+  await refresh();
+});
 function paintRealCalc() {
   const el = $('realCalc'), st = realStats;
   const sg = x => (x < 0 ? '-' : '+') + money(Math.abs(x)), cls = x => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
@@ -484,8 +501,9 @@ function paintRealCalc() {
     + row('Open trades', o.n) + row('At risk', money(o.atRisk))
     + (o.n ? row('If all win', sg(o.ifAllWin), 'pos') + row('If all lose', sg(o.ifAllLose), 'neg') + (o.expected != null ? row('Expected at model odds', sg(o.expected), cls(o.expected)) : '') : '')
     + '</div>';
-  h += st.trades.length ? st.trades.slice(0, 20).map(t => '<div class="card"><div class="row"><div><span class="badge ' + (t.settled ? 'off' : 'bad') + '">' + (t.settled ? 'DONE' : 'OPEN') + '</span> <span class="side ' + esc(t.side) + '">' + esc(t.side.toUpperCase()) + '</span> ' + t.contracts + '× @ ' + (t.entry != null ? c(t.entry) : '—') + '</div>'
-    + (t.settled ? '<div class="' + cls(t.pnl) + '">' + (t.pnl == null ? 'settled' : sg(t.pnl)) + '</div>' : '<div class="dim">win ' + sg(t.ifWin) + ' / lose ' + sg(t.ifLose) + '</div>') + '</div><div class="dim">' + esc(t.label) + '</div></div>').join('')
+  h += st.trades.length ? st.trades.slice(0, 20).map(t => '<div class="card"><div class="row"><div><span class="badge ' + (t.settled ? 'off' : 'bad') + '">' + (t.cashed ? 'CASHED OUT' : t.settled ? 'DONE' : 'OPEN') + '</span> <span class="side ' + esc(t.side) + '">' + esc(t.side.toUpperCase()) + '</span> ' + t.contracts + '× @ ' + (t.entry != null ? c(t.entry) : '—') + '</div>'
+    + (t.settled ? '<div class="' + cls(t.pnl) + '">' + (t.pnl == null ? 'settled' : sg(t.pnl)) + '</div>' : '<div class="dim">win ' + sg(t.ifWin) + ' / lose ' + sg(t.ifLose) + '</div>') + '</div><div class="dim">' + esc(t.label) + '</div>'
+    + (!t.settled && t.cashOut ? '<div class="row" style="margin-top:6px"><div class="' + cls(t.cashOut.pnl) + '">Sell now: ' + money(t.cashOut.value) + ' (' + (t.cashOut.ret >= 0 ? '+' : '') + (t.cashOut.ret * 100).toFixed(0) + '%)</div><button class="btn2 coBtn" data-id="' + esc(t.id) + '" data-label="' + esc(t.label) + '" data-value="' + money(t.cashOut.value) + '" data-pnl="' + sg(t.cashOut.pnl) + '">Cash out</button></div>' : '') + '</div>').join('')
     : '<div class="card empty">No real trades yet. They appear here the moment one is entered.</div>';
   el.innerHTML = h;
 }
@@ -582,8 +600,10 @@ $('tDisc').onclick = async () => {
 function paintLive(j) {
   paintFit(j.fit);
   const st = j.settings, r = j.risk;
-  $('lOn').checked = st.enabled; $('lPer').value = st.perTrade; $('lDay').value = st.daily;
-  $('lLoss').value = st.maxDailyLoss; $('lOpen').value = st.maxOpen; $('lPct').value = st.maxPctBalance; $('lStreak').value = st.streakLimit; $('lOpenN').value = st.maxOpenBets;
+  if (!lDirty) { // the page refreshes every few seconds: never overwrite what you are in the middle of editing
+    $('lOn').checked = st.enabled; $('lPer').value = st.perTrade; $('lDay').value = st.daily;
+    $('lLoss').value = st.maxDailyLoss; $('lOpen').value = st.maxOpen; $('lPct').value = st.maxPctBalance; $('lStreak').value = st.streakLimit; $('lOpenN').value = st.maxOpenBets; cashPct = st.cashOutPct || 0; paintCash();
+  }
   const signed = x => (x < 0 ? '-' : '+') + money(Math.abs(x));
   let badge = '<span class="badge off">Real orders off</span>';
   if (r.blocked) badge = '<span class="badge bad">Blocked</span><div class="dim" style="margin-bottom:6px">' + esc(r.blocked) + '</div>';
@@ -602,7 +622,8 @@ function paintLive(j) {
 }
 async function loadLive() { const j = await jsonOf(await authFetch('/api/live/status' + (selKey ? '?key=' + encodeURIComponent(selKey) : ''))); if (j.ok) paintLive(j); }
 $('lSave').onclick = async () => {
-  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value), maxOpenBets: Number($('lOpenN').value) }) }));
+  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value), maxOpenBets: Number($('lOpenN').value), cashOutPct: cashPct }) }));
+  if (j.ok) lDirty = false;
   say('lMsg', j.ok ? (j.settings.enabled ? 'Saved. Real orders are ON.' : 'Saved. Real orders are off.') : (j.error || 'Could not save'), j.ok ? 'pos' : 'neg');
   await loadLive(); if (j.ok) await refresh();
 };

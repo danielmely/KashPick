@@ -87,10 +87,16 @@ function fakeKalshi() {
     req.on('data', c => body += c);
     req.on('end', async () => {
       const json = (code, o) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+      const mk = t => ({ ticker: t, status: 'active', close_time: new Date(Date.now() + 2 * 3600e3).toISOString(),
+          yes_bid_dollars: (f.bid ?? f.ask - 0.01).toFixed(4), yes_ask_dollars: f.ask.toFixed(4), no_bid_dollars: (1 - f.ask).toFixed(4), no_ask_dollars: (1 - (f.bid ?? f.ask - 0.01)).toFixed(4), volume_24h_fp: '9999', open_interest_fp: '9999' });
+      if (req.method === 'GET' && req.url.startsWith('/trade-api/v2/markets?tickers=')) {
+        const want = decodeURIComponent(new URL(req.url, 'http://x').searchParams.get('tickers')).split(',');
+        return json(200, { markets: want.map(mk) });
+      }
       if (req.method === 'GET' && req.url.startsWith('/trade-api/v2/markets/')) {
         const t = decodeURIComponent(req.url.split('/').pop());
         return json(200, { market: { ticker: t, status: 'active', close_time: new Date(Date.now() + 2 * 3600e3).toISOString(),
-          yes_bid_dollars: (f.ask - 0.01).toFixed(4), yes_ask_dollars: f.ask.toFixed(4), no_bid_dollars: (0.99 - f.ask).toFixed(4), no_ask_dollars: (1 - f.ask + 0.01).toFixed(4),
+          yes_bid_dollars: (f.bid ?? f.ask - 0.01).toFixed(4), yes_ask_dollars: f.ask.toFixed(4), no_bid_dollars: (1 - f.ask).toFixed(4), no_ask_dollars: (1 - (f.bid ?? f.ask - 0.01)).toFixed(4),
           volume_24h_fp: '9999', open_interest_fp: '9999' } });
       }
       const ts = req.headers['kalshi-access-timestamp'], sig = req.headers['kalshi-access-signature'];
@@ -358,4 +364,91 @@ test('realStats: entered and completed real trades roll into running totals', ()
   assert.deepEqual([o1.contracts, o1.ifWin, o1.ifLose, o1.settled], [8, 5, -3, false]);
   const noEst = live.realStats(L({ orders: [{ ...openOrder('X', 3), fills: 8 }] }), NOW);
   assert.equal(noEst.open.expected, null, 'no win-chance on file, no expected value');
+});
+
+// ---------- cash out ----------
+test('cashOutValue: return after the exit fee, for YES and NO holdings', () => {
+  const yes = live.cashOutValue({ side: 'yes', fills: 10, spend: 4.5 }, { yesBid: 0.7, noBid: 0.28 });
+  assert.equal(yes.proceeds, 6.85); assert.ok(Math.abs(yes.ret - 0.5229) < 0.001); assert.equal(yes.pnl, 2.35);
+  const no = live.cashOutValue({ side: 'no', fills: 10, spend: 3.2 }, { yesBid: 0.6, noBid: 0.52 });
+  assert.equal(no.bid, 0.52); assert.ok(no.ret > 0.5 && no.ret < 0.6);
+  assert.equal(live.cashOutValue({ side: 'yes', fills: 10, spend: 4.5 }, { yesBid: null }), null, 'no bid, no value');
+  assert.equal(live.cashOutValue({ side: 'yes', fills: null, spend: 4.5 }, { yesBid: 0.7 }), null, 'unconfirmed fills');
+});
+
+test('cashOutBody: YES sells YES, NO buys YES back, reduce-only, priced through the bid', () => {
+  const y = live.cashOutBody({ ticker: 'T', side: 'yes', fills: 10 }, { yesBid: 0.7, noBid: 0.28 }, 'c');
+  assert.deepEqual(y, { ticker: 'T', side: 'ask', count: '10.00', price: '0.69', time_in_force: 'immediate_or_cancel', self_trade_prevention_type: 'taker_at_cross', reduce_only: true, client_order_id: 'c' });
+  const n = live.cashOutBody({ ticker: 'T', side: 'no', fills: 7 }, { yesBid: 0.58, noBid: 0.4 }, 'c');
+  assert.deepEqual([n.side, n.price, n.count, n.reduce_only], ['bid', '0.61', '7.00', true]);
+});
+
+test('applyCashOut: full close books the result, partial splits the order, unfilled changes nothing', () => {
+  const mk = () => ({ id: 'a', ticker: 'T', side: 'yes', status: 'filled', fills: 10, spend: 4.5, ts: NOW });
+  let o = mk(), l = L({ orders: [o] });
+  const full = live.applyCashOut(l, o, { fill_count: '10.00', average_fill_price: '0.7000', average_fee_paid: '0.0147' }, NOW, true);
+  assert.deepEqual([full.status, full.proceeds, full.pnl, o.settled, o.result, o.cashOut.auto], ['closed', 6.85, 2.35, true, 'cashed', true]);
+  o = mk(); l = L({ orders: [o] });
+  const part = live.applyCashOut(l, o, { fill_count: '4.00', average_fill_price: '0.7000', average_fee_paid: '0.0147' }, NOW);
+  assert.equal(part.status, 'partial');
+  assert.equal(l.orders.length, 2); assert.deepEqual([o.fills, o.spend, o.settled], [6, 2.7, undefined]);
+  const sold = l.orders[1]; assert.deepEqual([sold.fills, sold.spend, sold.settled, sold.pnl], [4, 1.8, true, 0.94]);
+  o = mk(); l = L({ orders: [o] });
+  assert.equal(live.applyCashOut(l, o, { fill_count: '0.00', remaining_count: '0.00' }, NOW).status, 'unfilled');
+  assert.equal(o.settled, undefined);
+  const noPos = { id: 'b', ticker: 'T', side: 'no', fills: 10, spend: 3.4, status: 'filled' };
+  live.applyCashOut(L({ orders: [noPos] }), noPos, { fill_count: '10.00', average_fill_price: '0.4000', average_fee_paid: '0.0168' }, NOW);
+  assert.equal(noPos.cashOut.proceeds, 5.83, 'NO sold when YES is bought back at 40c: 60c minus fee');
+});
+
+test('validateSettings: cash-out target is Off or 5-500%', () => {
+  const cur = { ...live.DEFAULTS };
+  assert.equal(live.validateSettings({ cashOutPct: 75 }, cur).settings.cashOutPct, 75);
+  assert.equal(live.validateSettings({ cashOutPct: 0 }, cur).settings.cashOutPct, 0);
+  assert.match(live.validateSettings({ cashOutPct: 2 }, cur).error, /Cash out target/);
+  assert.match(live.validateSettings({ cashOutPct: 900 }, cur).error, /Cash out target/);
+});
+
+test('cash out end to end: automatic at the target, manual on demand, never without a bid', async () => {
+  const fake = await fakeKalshi();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'co-'));
+  const PORT = 4900 + Math.floor(Math.random() * 40);
+  const base = `http://localhost:${fake.port}/trade-api/v2`;
+  const mkOrder = (id, ticker, side, fills, spend) => ({ id, ts: Date.now() - 60000, ticker, label: ticker + ' label', side, count: fills, limitCents: 40, status: 'filled', fills, spend, estProb: 0.5, closeTs: Date.now() + 2 * 3600e3 });
+  fs.writeFileSync(path.join(dir, 'live.json'), JSON.stringify({ settings: { ...live.DEFAULTS, enabled: true, cashOutPct: 0 }, orders: [mkOrder('o-yes', 'KX-A', 'yes', 10, 4.5), mkOrder('o-no', 'KX-B', 'no', 10, 3.4)], notified: {}, pausedReason: null, streakResetAt: 0 }));
+  const app = await startApp({ PORT: String(PORT), DATA_DIR: dir, APP_PASSCODE: 'letmein', KALSHI_AUTH_BASE: base, KALSHI_BASE: base, CHECK_SECONDS: '1' });
+  const call = async (p, { method = 'GET', body } = {}) => { const r = await fetch(`http://localhost:${PORT}${p}`, { method, headers: { 'x-passcode': 'letmein', 'content-type': 'application/json' }, body: body && JSON.stringify(body) }); return { status: r.status, json: await r.json() }; };
+  const logFile = () => JSON.parse(fs.readFileSync(path.join(dir, 'live.json'), 'utf8'));
+  const wait = async (f, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await f()) return true; await new Promise(r => setTimeout(r, 150)); } return false; };
+  try {
+    assert.equal((await call('/api/kalshi/connect', { method: 'POST', body: { keyId: 'good-key-id-1234', privateKey: pem } })).status, 200);
+    fake.f.ask = 0.55; fake.f.bid = 0.54; // YES bought around 45c is up only ~16%; NO position is down
+    assert.equal((await call('/api/live/settings', { method: 'POST', body: { cashOutPct: 50 } })).json.settings.cashOutPct, 50);
+    await new Promise(r => setTimeout(r, 2500));
+    assert.equal(fake.f.orders.length, 0, 'below the target: nothing is sold');
+    const st = (await call('/api/live/status')).json;
+    const open = st.stats.trades.find(t => t.id === 'o-yes');
+    assert.ok(open.cashOut && open.cashOut.ret > 0.1 && open.cashOut.ret < 0.3, 'live cash-out value shown');
+
+    fake.f.bid = 0.72; fake.f.ask = 0.73; // YES now worth ~70c after fees: about +54%
+    assert.ok(await wait(() => fake.f.orders.length === 1), 'auto cash-out fires once the target is reached');
+    const sent = fake.f.orders[0];
+    assert.deepEqual([sent.ticker, sent.side, sent.count, sent.reduce_only, sent.time_in_force], ['KX-A', 'ask', '10.00', true, 'immediate_or_cancel']);
+    assert.ok(await wait(() => logFile().orders.find(o => o.id === 'o-yes').settled));
+    const done = logFile().orders.find(o => o.id === 'o-yes');
+    assert.equal(done.result, 'cashed'); assert.ok(done.pnl > 2, 'profit booked'); assert.equal(done.cashOut.auto, true);
+    await new Promise(r => setTimeout(r, 2500));
+    assert.equal(fake.f.orders.length, 1, 'the NO position (now a loser) is left alone, and nothing is sold twice');
+
+    // manual: needs confirmation, and works at any return
+    assert.match((await call('/api/live/cashout', { method: 'POST', body: { id: 'o-no' } })).json.error, /Confirmation required/);
+    const manual = await call('/api/live/cashout', { method: 'POST', body: { id: 'o-no', confirm: true } });
+    assert.equal(manual.status, 200, JSON.stringify(manual.json));
+    const m = fake.f.orders[1];
+    assert.deepEqual([m.ticker, m.side, m.reduce_only], ['KX-B', 'bid', true]);
+    const closed = logFile().orders.find(o => o.id === 'o-no');
+    assert.equal(closed.settled, true); assert.ok(closed.pnl < 0, 'a losing position can still be exited by hand');
+    assert.match((await call('/api/live/cashout', { method: 'POST', body: { id: 'o-no', confirm: true } })).json.error, /not open/);
+    assert.equal((await call('/api/live/status')).json.stats.completed.n, 2);
+  } finally { app.kill(); fake.srv.close(); }
 });
