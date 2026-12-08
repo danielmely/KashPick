@@ -140,20 +140,34 @@ export function planOrder({ pick, amount, quote, settings, spent, balance, risk 
   return { ok: true, order: { ticker: leg.ticker, side: leg.side, count, limitCents, notional } };
 }
 
-// Request body for POST /portfolio/orders. Immediate-or-cancel so nothing is left resting after we stop watching.
+// Request body for POST /portfolio/events/orders (V2). Immediate-or-cancel so nothing is left resting after we stop watching.
 export function orderBody(o, clientOrderId) {
+  // Kalshi's V2 order API quotes the YES leg only: "bid" buys YES, "ask" sells YES.
+  // Buying NO at n cents is the same trade as selling YES at (100 - n) cents.
+  const yesCents = o.side === 'yes' ? o.limitCents : 100 - o.limitCents;
   return {
-    ticker: o.ticker, side: o.side, action: 'buy', count: o.count, type: 'limit',
-    [o.side === 'yes' ? 'yes_price' : 'no_price']: o.limitCents,
-    time_in_force: 'immediate_or_cancel', client_order_id: clientOrderId,
+    ticker: o.ticker, side: o.side === 'yes' ? 'bid' : 'ask',
+    count: Number(o.count).toFixed(2), price: (yesCents / 100).toFixed(2),
+    time_in_force: 'immediate_or_cancel', self_trade_prevention_type: 'taker_at_cross',
+    client_order_id: clientOrderId,
   };
 }
 
 // Turn Kalshi's response into what we record. Spend is cents -> dollars when fills are reported.
 export function summarizeResponse(json, o) {
-  const ord = json?.order || {};
+  const orderId = json?.order_id || json?.order?.order_id || null;
+  if (json && json.fill_count !== undefined) { // V2 response (top level)
+    const filled = Number(json.fill_count);
+    if (!Number.isFinite(filled)) return { status: 'submitted', fills: null, spend: o.notional, orderId };
+    if (filled <= 0) return { status: 'unfilled', fills: 0, spend: 0, orderId };
+    const avg = Number(json.average_fill_price), fee = Number(json.average_fee_paid ?? 0);
+    if (!Number.isFinite(avg)) return { status: filled < o.count ? 'partial' : 'filled', fills: filled, spend: o.notional, orderId };
+    const per = (o.side === 'yes' ? avg : 1 - avg) + (Number.isFinite(fee) ? fee : 0);
+    return { status: filled < o.count ? 'partial' : 'filled', fills: filled, spend: Math.round(filled * per * 100) / 100, orderId };
+  }
+  const ord = json?.order || {}; // legacy shape
   const filled = Number(ord.fill_count);
-  if (!Number.isFinite(filled)) return { status: 'submitted', fills: null, spend: o.notional, orderId: ord.order_id || null };
+  if (!Number.isFinite(filled)) return { status: 'submitted', fills: null, spend: o.notional, orderId };
   const cents = Number(ord.taker_fill_cost ?? 0) + Number(ord.maker_fill_cost ?? 0) + Number(ord.taker_fees ?? 0) + Number(ord.maker_fees ?? 0);
-  return { status: filled === 0 ? 'unfilled' : filled < o.count ? 'partial' : 'filled', fills: filled, spend: Math.round(cents) / 100, orderId: ord.order_id || null };
+  return { status: filled === 0 ? 'unfilled' : filled < o.count ? 'partial' : 'filled', fills: filled, spend: Math.round(cents) / 100, orderId };
 }

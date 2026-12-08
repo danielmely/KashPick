@@ -45,8 +45,9 @@ test('planOrder: small price drift inside the 2c allowance is accepted and limit
 
 test('orderBody uses explicit side/action and IOC', () => {
   const b = live.orderBody({ ticker: 'T1', side: 'no', count: 3, limitCents: 57 }, 'cid');
-  assert.deepEqual(b, { ticker: 'T1', side: 'no', action: 'buy', count: 3, type: 'limit', no_price: 57, time_in_force: 'immediate_or_cancel', client_order_id: 'cid' });
-  assert.equal(live.orderBody({ ticker: 'T1', side: 'yes', count: 1, limitCents: 44 }, 'c').yes_price, 44);
+  assert.deepEqual(b, { ticker: 'T1', side: 'ask', count: '3.00', price: '0.43', time_in_force: 'immediate_or_cancel', self_trade_prevention_type: 'taker_at_cross', client_order_id: 'cid' });
+  const y = live.orderBody({ ticker: 'T1', side: 'yes', count: 1, limitCents: 44 }, 'c');
+  assert.deepEqual([y.side, y.price, y.count], ['bid', '0.44', '1.00']);
 });
 
 test('summarizeResponse: fills, partial, unfilled, and unknown shapes', () => {
@@ -54,6 +55,11 @@ test('summarizeResponse: fills, partial, unfilled, and unknown shapes', () => {
   const full = live.summarizeResponse({ order: { order_id: 'x', fill_count: 10, taker_fill_cost: 440, taker_fees: 18 } }, o);
   assert.deepEqual({ s: full.status, f: full.fills, spend: full.spend }, { s: 'filled', f: 10, spend: 4.58 });
   assert.equal(live.summarizeResponse({ order: { fill_count: 4, taker_fill_cost: 176, taker_fees: 7 } }, o).status, 'partial');
+  const v2 = live.summarizeResponse({ order_id: 'z', fill_count: '10.00', remaining_count: '0.00', average_fill_price: '0.4400', average_fee_paid: '0.0172' }, { ...o, side: 'yes' });
+  assert.deepEqual({ s: v2.status, f: v2.fills, spend: v2.spend, id: v2.orderId }, { s: 'filled', f: 10, spend: 4.57, id: 'z' });
+  const v2no = live.summarizeResponse({ order_id: 'n', fill_count: '10.00', average_fill_price: '0.6800', average_fee_paid: '0.0170' }, { ...o, side: 'no' });
+  assert.equal(v2no.spend, 3.37, 'NO bought at 32c = YES sold at 68c');
+  assert.equal(live.summarizeResponse({ order_id: 'u', fill_count: '0.00', remaining_count: '0.00' }, o).status, 'unfilled');
   const none = live.summarizeResponse({ order: { fill_count: 0 } }, o);
   assert.deepEqual({ s: none.status, spend: none.spend }, { s: 'unfilled', spend: 0 });
   const odd = live.summarizeResponse({ order: { order_id: 'y' } }, o);
@@ -92,15 +98,15 @@ function fakeKalshi() {
         { key: rsa.publicKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING, saltLength: crypto.constants.RSA_PSS_SALTLEN_DIGEST }, Buffer.from(sig, 'base64'));
       if (!signed) return json(401, { error: { code: 'bad_signature' } });
       if (req.method === 'GET' && req.url === '/trade-api/v2/portfolio/balance') return json(200, { balance: f.balance, portfolio_value: 0 });
-      if (req.method === 'POST' && req.url === '/trade-api/v2/portfolio/orders') {
+      if (req.method === 'POST' && req.url === '/trade-api/v2/portfolio/events/orders') {
         f.posts++;
         if (f.delayMs) await new Promise(r => setTimeout(r, f.delayMs));
         const o = JSON.parse(body); f.orders.push(o);
         if (f.orderMode === 'reject') return json(400, { error: { code: 'insufficient_balance' } });
         if (f.orderMode === 'crash') return json(500, { error: { code: 'internal' } });
-        if (f.orderMode === 'nofill') return json(201, { order: { order_id: 'o1', fill_count: 0, remaining_count: 0 } });
-        const px = o.yes_price ?? o.no_price;
-        return json(201, { order: { order_id: 'o' + f.posts, fill_count: o.count, remaining_count: 0, taker_fill_cost: o.count * px, taker_fees: Math.ceil(o.count * 0.07 * px * (100 - px) / 100) } });
+        if (f.orderMode === 'nofill') return json(201, { order_id: 'o1', fill_count: '0.00', remaining_count: '0.00', ts_ms: 1 });
+        const px = Number(o.price);
+        return json(201, { order_id: 'o' + f.posts, fill_count: o.count, remaining_count: '0.00', average_fill_price: o.price, average_fee_paid: (0.07 * px * (1 - px)).toFixed(4), ts_ms: 1 });
       }
       json(404, {});
     });
@@ -179,8 +185,8 @@ test('live orders end to end', async () => {
     assert.equal(ok.json.status, 'filled');
     const sent = fake.f.orders[0];
     assert.equal(sent.ticker, st.json.pick.legs[0].ticker);
-    assert.equal(sent.side, 'yes'); assert.equal(sent.action, 'buy'); assert.equal(sent.type, 'limit');
-    assert.equal(sent.count, 10); assert.equal(sent.yes_price, 44);
+    assert.equal(sent.side, 'bid');
+    assert.equal(sent.count, '10.00'); assert.equal(sent.price, '0.44');
     assert.equal(sent.time_in_force, 'immediate_or_cancel');
     assert.match(sent.client_order_id, /^[0-9a-f-]{36}$/);
     const spent = (await call('/api/live/status')).json.spentToday;

@@ -10,7 +10,7 @@ Env: `SCAN_SECONDS` (default 300), `PAPER_BANKROLL` (default 1000), `DATA_DIR` (
 
 ## Real orders (off by default)
 
-Connections → Real orders. Arming needs a connected Kalshi key. Single bets only (two-leg locks stay paper-only), one tap at a time with a confirmation, a per-order cap and a daily cap (Eastern time). Before sending, the server re-fetches the price and refuses if it moved more than 2c or the edge is gone. Orders are limit, immediate-or-cancel, and written to `live.json` before they are sent. `KALSHI_ORDER_PATH` (default `/portfolio/orders`) and `KALSHI_AUTH_BASE` can be changed, e.g. to point at Kalshi's demo environment for a dry run.
+Connections → Real orders. Arming needs a connected Kalshi key. Single bets only (two-leg locks stay paper-only), one tap at a time with a confirmation, a per-order cap and a daily cap (Eastern time). Before sending, the server re-fetches the price and refuses if it moved more than 2c or the edge is gone. Orders are limit, immediate-or-cancel, and written to `live.json` before they are sent. `KALSHI_ORDER_PATH` (default `/portfolio/events/orders`, Kalshi V2: YES-leg bid/ask) and `KALSHI_AUTH_BASE` can be changed, e.g. to point at Kalshi's demo environment for a dry run.
 
 ## Risk management
 Real orders are guarded by: daily loss stop, open-exposure cap, % of balance per order, one open order per market, and a losing-streak breaker that switches real orders off (Telegram alert). Defaults: $10 daily loss, $15 open, 10% of balance, pause after 3 losses in a row. Settled real orders are tracked automatically; days roll over at midnight Eastern.

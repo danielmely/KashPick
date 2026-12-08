@@ -16,7 +16,7 @@ const PORT = Number(process.env.PORT || 3000);
 const SCAN_MS = Number(process.env.SCAN_SECONDS || 300) * 1000;
 const MOCK = process.env.MOCK === '1';
 const PASSCODE = process.env.APP_PASSCODE || '';
-const ORDER_PATH = process.env.KALSHI_ORDER_PATH || '/portfolio/orders';
+const ORDER_PATH = process.env.KALSHI_ORDER_PATH || '/portfolio/events/orders';
 let liveBusy = false;
 
 const state = { lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: null, top: [], error: null };
