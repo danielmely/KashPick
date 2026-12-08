@@ -83,6 +83,8 @@
   <button class="take real" id="realBtn" hidden style="margin-top:10px">Place real order</button>
   <div class="dim" id="msg" style="margin-top:6px"></div>
 </div>
+<h3 style="font-size:15px;margin:16px 0 8px" id="openH" hidden>Open trades</h3>
+<div id="openT"></div>
 <h3 style="font-size:15px;margin:16px 0 8px">Runners-up</h3>
 <div id="top"></div>
 </section>
@@ -354,10 +356,29 @@ async function refresh() {
     $('stats').innerHTML = `<div><b>${money(p.bankroll)}</b><span class="dim">bankroll</span></div>
       <div><b class="${p.pnl >= 0 ? 'pos' : 'neg'}">${money(p.pnl)}</b><span class="dim">P/L</span></div>
       <div><b>${p.winRate == null ? '—' : pct(p.winRate)}</b><span class="dim">win rate (${p.trades})</span></div>`;
+    await loadOpenReal(); paintOpen(s.positions);
     $('pos').innerHTML = s.positions.map(x => `<div class="card"><div class="row"><div><span class="side ${esc(x.side)}">${esc(x.side.toUpperCase())}</span> ${x.contracts}× @ ${c(x.entry)}</div>
       <div class="${x.status === 'won' ? 'pos' : x.status === 'lost' ? 'neg' : 'dim'}">${x.status === 'open' ? 'open' : money(x.pnl)}</div></div>
       <div class="dim">${esc(x.label)}</div></div>`).join('') || '<div class="empty">No paper trades yet</div>';
   } catch (e) { $('sub').textContent = 'Offline'; }
+}
+
+
+let realOpen = [];
+async function loadOpenReal() {
+  if (!getPass()) { realOpen = []; return; }
+  try {
+    const r = await fetch('/api/live/status', { headers: { 'x-passcode': getPass() } });
+    const j = r.ok ? await r.json() : null;
+    realOpen = j && j.ok ? j.orders.filter(o => !o.settled && ['filled', 'partial', 'submitted', 'unknown'].includes(o.status)) : [];
+  } catch { /* keep the last list */ }
+}
+function paintOpen(positions) {
+  const paper = positions.filter(x => x.status === 'open');
+  const card = (tag, cls, side, line, right, label) => '<div class="card"><div class="row"><div><span class="badge ' + cls + '">' + tag + '</span> <span class="side ' + esc(side) + '">' + esc(side.toUpperCase()) + '</span> ' + line + '</div><div class="dim">' + right + '</div></div><div class="dim">' + esc(label) + '</div></div>';
+  const html = realOpen.map(o => card('REAL', 'bad', o.side, (o.fills ?? o.count) + '× @ ' + o.limitCents + 'c', money(o.spend) + ' at risk' + (o.status === 'unknown' ? ' · check Kalshi' : ''), o.label))
+    .concat(paper.map(x => card('PAPER', 'off', x.side, x.contracts + '× @ ' + c(x.entry), 'open', x.label))).join('');
+  $('openT').innerHTML = html; $('openH').hidden = !html;
 }
 
 // ---- Connections (Kalshi + Telegram) ----
