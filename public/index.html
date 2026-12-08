@@ -87,6 +87,7 @@
 <div id="top"></div>
 </section>
 <section class="page" data-page="calc" hidden>
+<div id="calcPick"></div>
 <div class="card calc" id="calcCard">
   <div style="font-weight:700">Profit calculator</div>
   <div class="g">
@@ -100,6 +101,8 @@
 </div>
 </section>
 <section class="page" data-page="risk" hidden>
+<div id="riskPick"></div>
+<div class="card" id="riskFit" hidden></div>
 <div class="card">
   <h3 class="sec">Real orders and limits</h3>
   <div class="dim">Off by default. Single bets only, one tap at a time, always with a confirmation. Two-leg locks stay paper-only. Needs your Kalshi key connected on the Connections page.</div>
@@ -268,6 +271,43 @@ $('cUse').onclick = () => {
   $('cProb').value = Math.round((cur.estProb || 0) * 100) || ''; paintCalc();
 };
 paintCalc();
+
+function betSummary() {
+  if (!cur) return '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
+  const p = cur, l = p.legs[0];
+  return '<div class="card pick"><span class="tag">Best bet right now</span>'
+    + '<div class="row" style="margin-top:6px"><div><span class="side ' + esc(l.side) + '">' + esc(l.side.toUpperCase()) + '</span> @ ' + c(l.price) + '</div><b>' + pct(p.ev) + ' net</b></div>'
+    + '<div class="dim">' + esc(l.title) + ' — ' + esc(l.subtitle) + '</div>'
+    + '<div class="dim" style="margin-top:6px">Est. win chance ' + pct(p.estProb) + ' · fee ' + (l.fee * 100).toFixed(1) + 'c · confidence ' + (p.confidence * 100).toFixed(0) + '%'
+    + (p.closeTs ? ' · closes ' + new Date(p.closeTs).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '') + '</div></div>';
+}
+let calcKey = null;
+function syncPick() {
+  $('calcPick').innerHTML = betSummary(); $('riskPick').innerHTML = betSummary();
+  const k = cur ? keyOf(cur) : null;
+  if (k !== calcKey) { // new best bet: reload the calculator from it
+    calcKey = k;
+    if (cur && cur.type === 'single') {
+      $('cPrice').value = Math.round(cur.legs[0].price * 100); $('cAmt').value = amountVal() || 10;
+      $('cProb').value = Math.round((cur.estProb || 0) * 100) || '';
+    }
+    paintCalc();
+  }
+}
+function paintFit(f) {
+  const el = $('riskFit');
+  if (!f) { el.hidden = true; return; }
+  el.hidden = false;
+  if (!f.single) { el.innerHTML = '<b>Fit with your limits</b><div class="dim" style="margin-top:6px">The best bet is a two-leg lock, which stays paper-only.</div>'; return; }
+  const row = (k, v) => '<div class="rk"><span class="dim">' + k + '</span><span>' + v + '</span></div>';
+  el.innerHTML = '<b>Fit with your limits</b><div style="margin-top:6px">'
+    + (f.blockers.length ? '<span class="badge bad">Would be refused</span><div class="dim" style="margin-bottom:6px">' + f.blockers.map(esc).join('<br>') + '</div>' : '<span class="badge ok">Would be allowed</span>')
+    + row('Most you could order now', money(f.maxAmount) + ' (' + f.maxContracts + ' contracts)')
+    + row('Held back by', esc(f.limitedBy)) + row('Cost per contract', money(f.perContract))
+    + (f.balance != null ? row('Kalshi balance', money(f.balance)) : '') + '</div>'
+    + '<button class="chip" id="useMax" style="width:100%;margin-top:8px"' + (f.maxAmount < 1 ? ' disabled' : '') + '>Set amount to ' + money(f.maxAmount) + '</button>';
+  const b = $('useMax'); if (b) b.onclick = () => { setAmt(f.maxAmount); go('home'); };
+}
 function setAmt(v) { $('amt').value = Math.max(1, Math.round(v * 100) / 100); updatePreview(); }
 $('amt').addEventListener('input', updatePreview);
 $('plus').onclick = () => setAmt(amountVal() + 5);
@@ -308,6 +348,8 @@ async function refresh() {
       if (k !== curKey) { curKey = k; $('msg').textContent = ''; setAmt(Math.max(1, Math.round(cur.stakeFrac * cash))); }
       updatePreview();
     } else curKey = null;
+    syncPick();
+    if (page === 'risk') loadLive();
     const p = s.paper;
     $('stats').innerHTML = `<div><b>${money(p.bankroll)}</b><span class="dim">bankroll</span></div>
       <div><b class="${p.pnl >= 0 ? 'pos' : 'neg'}">${money(p.pnl)}</b><span class="dim">P/L</span></div>
@@ -399,6 +441,7 @@ $('tDisc').onclick = async () => {
 
 // ---- Real orders ----
 function paintLive(j) {
+  paintFit(j.fit);
   const st = j.settings, r = j.risk;
   $('lOn').checked = st.enabled; $('lPer').value = st.perTrade; $('lDay').value = st.daily;
   $('lLoss').value = st.maxDailyLoss; $('lOpen').value = st.maxOpen; $('lPct').value = st.maxPctBalance; $('lStreak').value = st.streakLimit;

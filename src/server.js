@@ -53,6 +53,26 @@ async function maybeAlert(pick) {
   else console.error('telegram alert failed:', r.error);
 }
 
+// How the current best bet fits the user's risk limits (shown on the Risk page).
+function liveFit(l, r) {
+  const p = state.pick, s = l.settings;
+  if (!p) return null;
+  if (p.type !== 'single') return { single: false };
+  const leg = p.legs[0], per = leg.price + leg.fee;
+  const bal = balCache && Date.now() - balCache.at < 600000 ? balCache.b.balance : null;
+  const caps = [['per-order limit', s.perTrade], ['daily limit left', s.daily - r.spentToday], ['open exposure left', s.maxOpen - r.openExposure]];
+  if (bal != null) caps.push(['% of balance limit', bal * s.maxPctBalance / 100]);
+  caps.sort((a, b) => a[1] - b[1]);
+  const maxAmount = Math.max(0, Math.floor(caps[0][1] * 100) / 100);
+  const blockers = [];
+  if (!s.enabled) blockers.push('Real orders are off');
+  if (r.blocked) blockers.push(r.blocked);
+  if (r.openTickers.has(leg.ticker)) blockers.push('You already have an open real order on this market');
+  if (maxAmount < 1) blockers.push('No room left under ' + caps[0][0]);
+  return { single: true, ticker: leg.ticker, side: leg.side, priceCents: Math.round(leg.price * 100), perContract: per, maxAmount,
+    maxContracts: Math.floor(maxAmount / per), limitedBy: caps[0][0], balance: bal, blockers };
+}
+
 async function settleLiveOrders() {
   const l = live.load();
   if (!l.orders.some(live.isOpen)) return;
@@ -214,7 +234,7 @@ http.createServer(async (req, res) => {
     if (!authCheck(req, res, { required: true })) return;
     const l = live.load();
     const { openTickers, ...risk } = live.riskStatus(l);
-    return send(res, 200, { ok: true, settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
+    return send(res, 200, { ok: true, fit: liveFit(l, { ...risk, openTickers }), settings: l.settings, limits: live.LIMITS, pausedReason: l.pausedReason, risk, spentToday: risk.spentToday,
       orders: l.orders.slice(-10).reverse().map(o => ({ ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, count: o.count, limitCents: o.limitCents, status: o.status, fills: o.fills ?? null, spend: o.spend, pnl: o.pnl ?? null, settled: Boolean(o.settled), error: o.error || null })) });
   }
   if (url.pathname === '/api/live/settings' && req.method === 'POST') {
