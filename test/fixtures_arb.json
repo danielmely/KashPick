@@ -1,0 +1,60 @@
+{
+ "markets": [
+  {
+   "ticker": "ARB-X-T100.99",
+   "eventTicker": "ARB-X",
+   "title": "Arb ladder",
+   "subtitle": "$100 or above",
+   "yesBid": 0.7,
+   "yesAsk": 0.71,
+   "noBid": 0.29,
+   "noAsk": 0.3,
+   "vol24": 5000,
+   "oi": 20000,
+   "closeInMin": 120,
+   "mutuallyExclusive": false
+  },
+  {
+   "ticker": "ARB-X-T110.99",
+   "eventTicker": "ARB-X",
+   "title": "Arb ladder",
+   "subtitle": "$110 or above",
+   "yesBid": 0.3,
+   "yesAsk": 0.32,
+   "noBid": 0.68,
+   "noAsk": 0.7,
+   "vol24": 5000,
+   "oi": 20000,
+   "closeInMin": 120,
+   "mutuallyExclusive": false
+  },
+  {
+   "ticker": "ARB-X-T120.99",
+   "eventTicker": "ARB-X",
+   "title": "Arb ladder",
+   "subtitle": "$120 or above",
+   "yesBid": 0.45,
+   "yesAsk": 0.47,
+   "noBid": 0.53,
+   "noAsk": 0.55,
+   "vol24": 5000,
+   "oi": 20000,
+   "closeInMin": 120,
+   "mutuallyExclusive": false
+  },
+  {
+   "ticker": "ARB-X-T130.99",
+   "eventTicker": "ARB-X",
+   "title": "Arb ladder",
+   "subtitle": "$130 or above",
+   "yesBid": 0.2,
+   "yesAsk": 0.22,
+   "noBid": 0.78,
+   "noAsk": 0.8,
+   "vol24": 5000,
+   "oi": 20000,
+   "closeInMin": 120,
+   "mutuallyExclusive": false
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "kashpick",
+  "version": "0.1.0",
+  "description": "Scans every open Kalshi market and suggests the single best bet. Paper trading only.",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "mock": "MOCK=1 node src/server.js",
+    "test": "node --test test/scoring.test.js"
+  },
+  "engines": { "node": ">=20" }
+}

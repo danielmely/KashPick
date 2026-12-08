@@ -1,0 +1,78 @@
+// Kalshi public market-data client (no auth needed for reads).
+const BASE = process.env.KALSHI_BASE || 'https://api.elections.kalshi.com/trade-api/v2';
+
+async function getJson(path, params = {}, tries = 3) {
+  const url = new URL(BASE + path);
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
+  let lastErr;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetch(url, { headers: { accept: 'application/json' } });
+      if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url.pathname}`);
+      return await res.json();
+    } catch (e) {
+      lastErr = e;
+      await new Promise(r => setTimeout(r, 500 * (i + 1) ** 2));
+    }
+  }
+  throw lastErr;
+}
+
+// Prices arrive either as dollar strings ("0.5200", *_dollars) or integer cents.
+function px(m, key) {
+  const d = m[`${key}_dollars`];
+  if (d !== undefined && d !== null && d !== '') return Number(d);
+  const c = m[key];
+  if (c !== undefined && c !== null && c !== '') return Number(c) / 100;
+  return null;
+}
+const num = v => (v === undefined || v === null || v === '' ? 0 : Number(v));
+
+export function normalizeMarket(m, event = {}) {
+  let yesBid = px(m, 'yes_bid');
+  let yesAsk = px(m, 'yes_ask');
+  let noBid = px(m, 'no_bid');
+  let noAsk = px(m, 'no_ask');
+  if (noAsk === null && yesBid !== null) noAsk = 1 - yesBid;
+  if (noBid === null && yesAsk !== null) noBid = 1 - yesAsk;
+  if (yesAsk === null && noBid !== null) yesAsk = 1 - noBid;
+  if (yesBid === null && noAsk !== null) yesBid = 1 - noAsk;
+  return {
+    ticker: m.ticker,
+    eventTicker: m.event_ticker || event.event_ticker,
+    title: event.title || m.title || m.ticker,
+    subtitle: m.yes_sub_title || m.subtitle || '',
+    closeTs: m.close_time ? Date.parse(m.close_time) : null,
+    status: m.status,
+    yesBid, yesAsk, noBid, noAsk,
+    vol24: num(m.volume_24h_fp ?? m.volume_24h),
+    oi: num(m.open_interest_fp ?? m.open_interest),
+    mutuallyExclusive: Boolean(event.mutually_exclusive),
+  };
+}
+
+// Pull every open event with its nested markets (one paginated sweep).
+export async function fetchOpenMarkets({ maxPages = 60 } = {}) {
+  const out = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page++) {
+    const data = await getJson('/events', { status: 'open', with_nested_markets: 'true', limit: 200, cursor });
+    for (const ev of data.events || []) {
+      for (const m of ev.markets || []) {
+        if (m.status && !['active', 'open'].includes(m.status)) continue;
+        out.push(normalizeMarket(m, ev));
+      }
+    }
+    cursor = data.cursor;
+    if (!cursor) break;
+  }
+  return out;
+}
+
+// Used to settle paper trades.
+export async function fetchMarket(ticker) {
+  const data = await getJson(`/markets/${encodeURIComponent(ticker)}`);
+  const m = data.market || data;
+  return { ticker: m.ticker, status: m.status, result: m.result };
+}
