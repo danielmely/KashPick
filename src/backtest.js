@@ -44,18 +44,27 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
   const closes = sample.map(x => x.meta.closeTs).filter(Boolean);
   if (!closes.length) return summarize([], stake);
   const t0 = startTs ?? Math.min(...closes) - CFG.maxCloseHours * H, t1 = endTs ?? Math.max(...closes);
-  const taken = new Set(), trades = [];
+  const taken = new Set(), trades = [], diag = { scans: 0, thin: 0, noCandidate: 0, allTaken: 0, rejected: {} };
   withCfg({ minEv }, () => {
     for (let t = Math.ceil(t0 / (stepHours * H)) * stepHours * H; t <= t1; t += stepHours * H) {
       const mk = snapshotMarkets(sample, t);
-      if (mk.length < 2) continue;
-      const pick = scoreMarkets(mk, t).pick;
-      if (!pick) continue;
-      const legs = pick.legs, key = legs.map(l => l.ticker + ':' + l.side).join('|');
-      const results = legs.map(l => resultOf.get(l.ticker));
-      if (taken.has(key) || results.some(r => r !== 'yes' && r !== 'no')) continue;
-      const per = legs.reduce((a, l) => a + l.price + l.fee, 0), n = Math.floor(stake / per);
-      if (n < 1) continue;
+      diag.scans++;
+      if (mk.length < 2) { diag.thin++; continue; }
+      const sc = scoreMarkets(mk, t);
+      for (const [k, v] of Object.entries(sc.rejected)) diag.rejected[k] = (diag.rejected[k] || 0) + v;
+      if (!sc.top.length) { diag.noCandidate++; continue; }
+      // take the best bet we have not already taken and can settle; fall through to the runner-ups like the live app would
+      let chosen = null;
+      for (const pick of sc.top) {
+        const legs = pick.legs, key = legs.map(l => l.ticker + ':' + l.side).join('|');
+        const results = legs.map(l => resultOf.get(l.ticker));
+        if (taken.has(key) || results.some(r => r !== 'yes' && r !== 'no')) continue;
+        const per = legs.reduce((a, l) => a + l.price + l.fee, 0), n = Math.floor(stake / per);
+        if (n < 1) continue;
+        chosen = { pick, legs, key, results, per, n }; break;
+      }
+      if (!chosen) { diag.allTaken++; continue; }
+      const { pick, legs, key, results, per, n } = chosen;
       taken.add(key);
       const wonLegs = legs.filter((l, i) => results[i] === l.side).length;
       const pair = pick.type === 'pair';
@@ -77,7 +86,7 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
         cost: n * per, estProb: pair ? 1 : pick.estProb, ev: pick.ev, confidence: pick.confidence, won, pnl, soldEarly });
     }
   });
-  return summarize(trades, stake);
+  return { ...summarize(trades, stake), diag };
 }
 
 export function summarize(trades, stake) {

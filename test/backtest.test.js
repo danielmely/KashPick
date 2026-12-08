@@ -37,6 +37,9 @@ test('runBacktest never peeks past the scan time and books each market once', ()
   assert.equal(new Set(keys).size, keys.length);
   for (const x of r.list) assert.ok(x.ts < CLOSE - 10 * 60e3, 'bet placed before the close');
   assert.equal(r.trades, r.wins + r.list.filter(x => !x.won).length);
+  const d = r.diag;
+  assert.ok(d.scans > 0);
+  assert.equal(d.scans, d.thin + d.noCandidate + d.allTaken + r.trades, 'every check is accounted for');
 });
 
 test('sell-at-target exit: sells when the bid reaches the gain, holds when it never does, off means settle', () => {
