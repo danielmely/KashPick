@@ -11,7 +11,7 @@ const PORT = Number(process.env.PORT || 3000);
 const SCAN_MS = Number(process.env.SCAN_SECONDS || 120) * 1000;
 const MOCK = process.env.MOCK === '1';
 
-const state = { lastScanAt: null, scanned: 0, eligible: 0, pick: null, top: [], error: null };
+const state = { lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: null, top: [], error: null };
 
 async function loadMarkets() {
   if (!MOCK) return fetchOpenMarkets();
@@ -24,7 +24,7 @@ async function scan() {
   try {
     const markets = await loadMarkets();
     const res = scoreMarkets(markets, Date.now());
-    Object.assign(state, { lastScanAt: Date.now(), scanned: res.scanned, eligible: res.eligible, pick: res.pick, top: res.top, error: null });
+    Object.assign(state, { lastScanAt: Date.now(), scanned: res.scanned, eligible: res.eligible, rejected: res.rejected, pick: res.pick, top: res.top, error: null });
     let ledger = paper.autoLog(res.pick);
     if (!MOCK) await paper.settleOpen(fetchMarket, ledger);
   } catch (e) {

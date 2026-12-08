@@ -95,3 +95,11 @@ test('paper ledger: logs a pick, never double-books a ticker, settles correctly'
   const s = paper.stats(l);
   assert.equal(s.trades, 2);
 });
+
+test('scan reports why markets were rejected', () => {
+  const r = scoreMarkets(withTimes(load('./fixtures.json')), NOW);
+  assert.equal(r.rejected.wideSpread, 1);
+  assert.equal(r.rejected.illiquid, 1);
+  assert.equal(r.rejected.closingSoon, 1);
+  assert.equal(r.rejected.closesTooFar, 1);
+});

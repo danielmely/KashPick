@@ -25,16 +25,17 @@ export const calAdj = p => 0.06 * (p - 0.5) * Math.abs(2 * p - 1);
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const valid = x => typeof x === 'number' && Number.isFinite(x) && x > 0 && x < 1;
 
-function eligible(m, now) {
-  if (!valid(m.yesBid) && !valid(m.yesAsk)) return false;
-  if (!valid(m.yesBid) || !valid(m.yesAsk) || !valid(m.noAsk)) return false;
-  if (m.yesAsk - m.yesBid > CFG.maxSpread) return false;
-  if (!m.closeTs) return false;
+export function rejectReason(m, now) {
+  if (!valid(m.yesBid) || !valid(m.yesAsk) || !valid(m.noAsk)) return 'noQuote';
+  if (m.yesAsk - m.yesBid > CFG.maxSpread) return 'wideSpread';
+  if (!m.closeTs) return 'noCloseTime';
   const mins = (m.closeTs - now) / 60000;
-  if (mins < CFG.minCloseMin || mins > CFG.maxCloseHours * 60) return false;
-  if (m.vol24 < CFG.minVolume24 && m.oi < CFG.minOpenInterest) return false;
-  return true;
+  if (mins < CFG.minCloseMin) return 'closingSoon';
+  if (mins > CFG.maxCloseHours * 60) return 'closesTooFar';
+  if (m.vol24 < CFG.minVolume24 && m.oi < CFG.minOpenInterest) return 'illiquid';
+  return null;
 }
+const eligible = (m, now) => rejectReason(m, now) === null;
 
 const mid = m => (m.yesBid + m.yesAsk) / 2;
 
@@ -114,7 +115,12 @@ function arbCandidates(ladders, now) {
 }
 
 export function scoreMarkets(markets, now = Date.now()) {
-  const ok = markets.filter(m => eligible(m, now));
+  const rejected = {};
+  const ok = markets.filter(m => {
+    const r = rejectReason(m, now);
+    if (r) rejected[r] = (rejected[r] || 0) + 1;
+    return !r;
+  });
   const ladders = buildLadders(markets);
   const shifts = ladderShifts(ladders, now);
   const cands = [...arbCandidates(ladders, now)];
@@ -154,6 +160,7 @@ export function scoreMarkets(markets, now = Date.now()) {
   return {
     scanned: markets.length,
     eligible: ok.length,
+    rejected,
     pick: cands[0] || null, // null means: no bet clears the bar right now
     top: cands.slice(0, 6),
   };
