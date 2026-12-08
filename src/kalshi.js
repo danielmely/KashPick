@@ -54,24 +54,31 @@ export function normalizeMarket(m, event = {}) {
 
 export const debugSamples = { generic: [], crypto: [] };
 
-// Pull every open event with its nested markets (one paginated sweep).
-export async function fetchOpenMarkets({ maxPages = 60 } = {}) {
+// Pull every open market closing within the scoring window (one paginated sweep).
+// Filtering server-side by close time keeps this to the markets that can actually be scored.
+export const scanInfo = { pages: 0, truncated: false };
+
+export async function fetchOpenMarkets({ maxPages = 100, windowHours = 48 } = {}) {
   const out = [];
+  const nowSec = Math.floor(Date.now() / 1000);
   let cursor;
-  for (let page = 0; page < maxPages; page++) {
-    const data = await getJson('/events', { status: 'open', with_nested_markets: 'true', limit: 200, cursor });
-    for (const ev of data.events || []) {
-      for (const m of ev.markets || []) {
-        if (m.status && !['active', 'open'].includes(m.status)) continue;
-        const n = normalizeMarket(m, ev);
-        out.push(n);
-        if (debugSamples.generic.length < 3 && n.yesAsk && n.yesBid) debugSamples.generic.push({ raw: m, normalized: n });
-        if (debugSamples.crypto.length < 3 && /^KX(BTC|ETH)/.test(m.ticker)) debugSamples.crypto.push({ raw: m, normalized: n });
-      }
+  let page = 0;
+  for (; page < maxPages; page++) {
+    const data = await getJson('/markets', {
+      status: 'open', limit: 1000, cursor,
+      min_close_ts: nowSec, max_close_ts: nowSec + windowHours * 3600,
+    });
+    for (const m of data.markets || []) {
+      const n = normalizeMarket(m);
+      out.push(n);
+      if (debugSamples.generic.length < 3 && n.yesAsk && n.yesBid) debugSamples.generic.push({ raw: m, normalized: n });
+      if (debugSamples.crypto.length < 3 && /^KX(BTC|ETH)/.test(m.ticker)) debugSamples.crypto.push({ raw: m, normalized: n });
     }
     cursor = data.cursor;
     if (!cursor) break;
   }
+  scanInfo.pages = page + 1;
+  scanInfo.truncated = Boolean(cursor);
   return out;
 }
 

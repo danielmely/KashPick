@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchOpenMarkets, fetchMarket, debugSamples } from './kalshi.js';
+import { fetchOpenMarkets, fetchMarket, debugSamples, scanInfo } from './kalshi.js';
 import { scoreMarkets } from './scoring.js';
 import * as paper from './paper.js';
 
@@ -38,7 +38,7 @@ const json = (res, obj) => { res.writeHead(200, { 'content-type': 'application/j
 http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/api/state') return json(res, { ...state, mock: MOCK, paper: paper.stats(), positions: paper.load().positions.slice(-25).reverse() });
-  if (url.pathname === '/api/debug') return json(res, debugSamples);
+  if (url.pathname === '/api/debug') return json(res, { ...debugSamples, scanInfo });
   if (url.pathname === '/' || url.pathname === '/index.html') {
     res.writeHead(200, { 'content-type': 'text/html' });
     return res.end(fs.readFileSync(path.join(__dir, '..', 'public', 'index.html')));
