@@ -48,14 +48,82 @@
   .badge.ok { background:rgba(61,220,151,.15); color:var(--good); } .badge.bad { background:rgba(255,107,107,.15); color:var(--bad); } .badge.off { background:var(--bg); color:var(--dim); }
   h3.sec { font-size:15px; margin:16px 0 8px; } h3.sec:first-of-type { margin-top:4px; }
   .warn { color:var(--dim); font-size:12px; margin-top:16px; }
+  .topbar { display:flex; align-items:center; gap:12px; margin-bottom:6px; } .topbar .ttl { min-width:0; }
+  .menuBtn { background:var(--card); color:var(--txt); border:1px solid var(--line); border-radius:10px; width:46px; height:46px; font-size:22px; flex:none; }
+  .scrim { position:fixed; inset:0; background:rgba(0,0,0,.6); z-index:40; } .scrim[hidden] { display:none; }
+  .drawer { position:fixed; top:0; bottom:0; left:0; width:78%; max-width:300px; background:var(--card); border-right:1px solid var(--line); z-index:45; padding:calc(env(safe-area-inset-top) + 18px) 14px 18px; transform:translateX(-102%); transition:transform .2s; overflow-y:auto; }
+  .drawer.open { transform:none; } .dTitle { font-size:20px; font-weight:800; margin:0 6px 14px; }
+  .nav { display:block; width:100%; text-align:left; background:none; border:0; color:var(--txt); font-size:17px; padding:14px 12px; border-radius:10px; }
+  .nav.active { background:var(--bg); font-weight:700; } .nav.on::after { content:' \25CF'; color:var(--good); font-size:12px; }
+  .page[hidden] { display:none; } h2.pg { font-size:20px; margin:14px 0 10px; }
 </style>
 </head>
 <body>
-<div class="head">
-  <div><h1>KashPick</h1><div class="sub" id="sub">Scanning…</div></div>
-  <button class="link" id="kBtn">Connections</button>
+<div class="topbar">
+  <button class="menuBtn" id="menuBtn" aria-label="Menu">&#9776;</button>
+  <div class="ttl"><h1 id="pageTitle">KashPick</h1><div class="sub" id="sub">Scanning…</div></div>
 </div>
-<div class="card" id="kPanel" hidden>
+<div class="scrim" id="scrim" hidden></div>
+<nav class="drawer" id="drawer" aria-label="Menu">
+  <div class="dTitle">KashPick</div>
+  <button class="nav" data-go="home">Best bet</button>
+  <button class="nav" data-go="calc">Profit calculator</button>
+  <button class="nav" data-go="risk" id="navRisk">Risk management</button>
+  <button class="nav" data-go="conn" id="kBtn">Connections</button>
+  <button class="nav" data-go="stats">Stats</button>
+</nav>
+<section class="page" data-page="home" hidden>
+<div id="pick"></div>
+<div class="card" id="takeBox" hidden>
+  <div class="dim">Amount (paper money)</div>
+  <div class="amt"><button id="minus" aria-label="Less">&minus;</button><input id="amt" type="number" inputmode="decimal" min="1" step="1"><button id="plus" aria-label="More">+</button></div>
+  <div class="chips"><button class="chip" data-v="5">$5</button><button class="chip" data-v="10">$10</button><button class="chip" data-v="25">$25</button><button class="chip" data-v="50">$50</button></div>
+  <div class="dim" id="preview"></div>
+  <button class="take" id="takeBtn">Take Trade</button>
+  <button class="take real" id="realBtn" hidden style="margin-top:10px">Place real order</button>
+  <div class="dim" id="msg" style="margin-top:6px"></div>
+</div>
+<h3 style="font-size:15px;margin:16px 0 8px">Runners-up</h3>
+<div id="top"></div>
+</section>
+<section class="page" data-page="calc" hidden>
+<div class="card calc" id="calcCard">
+  <div style="font-weight:700">Profit calculator</div>
+  <div class="g">
+    <div><label>Price (cents)</label><input id="cPrice" type="number" inputmode="decimal" min="1" max="99" step="1" placeholder="44"></div>
+    <div><label>Amount ($)</label><input id="cAmt" type="number" inputmode="decimal" min="1" step="1" placeholder="10"></div>
+    <div><label>Your win chance %</label><input id="cProb" type="number" inputmode="decimal" min="1" max="99" step="1" placeholder="50"></div>
+  </div>
+  <button class="chip" id="cUse" style="width:100%">Use current pick</button>
+  <div id="cOut" style="margin-top:8px"></div>
+  <div class="dim" style="margin-top:6px">Fee is estimated at 0.07 &times; price &times; (1 &minus; price) per contract; Kalshi rounds fees per order, so real fills can differ by a cent or two.</div>
+</div>
+</section>
+<section class="page" data-page="risk" hidden>
+<div class="card">
+  <h3 class="sec">Real orders and limits</h3>
+  <div class="dim">Off by default. Single bets only, one tap at a time, always with a confirmation. Two-leg locks stay paper-only. Needs your Kalshi key connected on the Connections page.</div>
+  <div class="riskbox" id="lRisk"></div>
+  <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="lOn"> Allow real orders</label>
+  <div class="dim" style="margin-top:8px">Max per order ($)</div>
+  <input class="field" id="lPer" type="number" inputmode="decimal" min="1" max="100" step="1">
+  <div class="dim">Max per day ($)</div>
+  <input class="field" id="lDay" type="number" inputmode="decimal" min="1" max="500" step="1">
+  <div class="dim">Stop for the day after losing ($)</div>
+  <input class="field" id="lLoss" type="number" inputmode="decimal" min="1" max="500" step="1">
+  <div class="dim">Max open exposure ($) &mdash; total at risk in unsettled orders</div>
+  <input class="field" id="lOpen" type="number" inputmode="decimal" min="1" max="1000" step="1">
+  <div class="dim">Max per order as % of your Kalshi balance</div>
+  <input class="field" id="lPct" type="number" inputmode="decimal" min="1" max="25" step="1">
+  <div class="dim">Switch real orders off after this many losses in a row</div>
+  <input class="field" id="lStreak" type="number" inputmode="numeric" min="1" max="10" step="1">
+  <button class="btn2" id="lSave">Save</button>
+  <div id="lOrders"></div>
+  <div class="dim" id="lMsg" style="margin-top:8px"></div>
+</div>
+</section>
+<section class="page" data-page="conn" hidden>
+<div class="card" id="kPanel">
   <div id="passBox">
     <div class="dim">App passcode</div>
     <input class="field" id="kPass" type="password" autocomplete="off" placeholder="Passcode set on your server">
@@ -96,47 +164,13 @@
   </div>
   <div class="dim" id="tMsg" style="margin-top:8px"></div>
 
-  <h3 class="sec">Real orders</h3>
-  <div class="dim">Off by default. Single bets only, one tap at a time, always with a confirmation. Two-leg locks stay paper-only. Needs your Kalshi key connected above.</div>
-  <div class="riskbox" id="lRisk"></div>
-  <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="lOn"> Allow real orders</label>
-  <div class="dim" style="margin-top:8px">Max per order ($)</div>
-  <input class="field" id="lPer" type="number" inputmode="decimal" min="1" max="100" step="1">
-  <div class="dim">Max per day ($)</div>
-  <input class="field" id="lDay" type="number" inputmode="decimal" min="1" max="500" step="1">
-  <div class="dim">Stop for the day after losing ($)</div>
-  <input class="field" id="lLoss" type="number" inputmode="decimal" min="1" max="500" step="1">
-  <div class="dim">Max open exposure ($) &mdash; total at risk in unsettled orders</div>
-  <input class="field" id="lOpen" type="number" inputmode="decimal" min="1" max="1000" step="1">
-  <div class="dim">Max per order as % of your Kalshi balance</div>
-  <input class="field" id="lPct" type="number" inputmode="decimal" min="1" max="25" step="1">
-  <div class="dim">Switch real orders off after this many losses in a row</div>
-  <input class="field" id="lStreak" type="number" inputmode="numeric" min="1" max="10" step="1">
-  <button class="btn2" id="lSave">Save</button>
-  <div id="lOrders"></div>
-  <div class="dim" id="lMsg" style="margin-top:8px"></div>
 </div>
-<div class="card calc" id="calcCard">
-  <div style="font-weight:700">Profit calculator</div>
-  <div class="g">
-    <div><label>Price (cents)</label><input id="cPrice" type="number" inputmode="decimal" min="1" max="99" step="1" placeholder="44"></div>
-    <div><label>Amount ($)</label><input id="cAmt" type="number" inputmode="decimal" min="1" step="1" placeholder="10"></div>
-    <div><label>Your win chance %</label><input id="cProb" type="number" inputmode="decimal" min="1" max="99" step="1" placeholder="50"></div>
-  </div>
-  <button class="chip" id="cUse" style="width:100%">Use current pick</button>
-  <div id="cOut" style="margin-top:8px"></div>
-  <div class="dim" style="margin-top:6px">Fee is estimated at 0.07 &times; price &times; (1 &minus; price) per contract; Kalshi rounds fees per order, so real fills can differ by a cent or two.</div>
-</div>
-<div id="pick"></div>
-<div class="card" id="takeBox" hidden>
-  <div class="dim">Amount (paper money)</div>
-  <div class="amt"><button id="minus" aria-label="Less">&minus;</button><input id="amt" type="number" inputmode="decimal" min="1" step="1"><button id="plus" aria-label="More">+</button></div>
-  <div class="chips"><button class="chip" data-v="5">$5</button><button class="chip" data-v="10">$10</button><button class="chip" data-v="25">$25</button><button class="chip" data-v="50">$50</button></div>
-  <div class="dim" id="preview"></div>
-  <button class="take" id="takeBtn">Take Trade</button>
-  <button class="take real" id="realBtn" hidden style="margin-top:10px">Place real order</button>
-  <div class="dim" id="msg" style="margin-top:6px"></div>
-</div>
+</section>
+<section class="page" data-page="stats" hidden>
+<div class="card"><div class="stats" id="stats"></div></div>
+<h3 style="font-size:15px;margin:16px 0 8px">Paper trades</h3>
+<div id="pos"></div>
+</section>
 <div class="modal" id="modal" hidden>
   <div class="modalBox">
     <h3>Confirm real order</h3>
@@ -146,12 +180,7 @@
     <button class="btn2" id="mCancel" style="width:100%;margin-top:8px">Cancel</button>
   </div>
 </div>
-<div class="card"><div class="stats" id="stats"></div></div>
-<h3 style="font-size:15px;margin:16px 0 8px">Runners-up</h3>
-<div id="top"></div>
-<h3 style="font-size:15px;margin:16px 0 8px">Paper trades</h3>
-<div id="pos"></div>
-<div class="warn">Estimates, not guarantees. Paper trading only — no real orders are placed.</div>
+<div class="warn">Estimates, not guarantees. Take Trade is paper only; real orders happen only if you turn them on under Risk management.</div>
 <script>
 const $ = id => document.getElementById(id);
 const c = p => (p * 100).toFixed(0) + 'c';
@@ -172,6 +201,24 @@ function candHtml(p, best) {
     <div class="dim">Suggested stake: ${(p.stakeFrac * 100).toFixed(1)}% of bankroll · confidence ${(p.confidence * 100).toFixed(0)}%</div>
   </div>`;
 }
+
+const PAGES = { home: 'Best bet', calc: 'Profit calculator', risk: 'Risk management', conn: 'Connections', stats: 'Stats' };
+let page = 'home';
+function openMenu(o) { $('drawer').classList.toggle('open', o); $('scrim').hidden = !o; }
+function go(name) {
+  if (!PAGES[name]) name = 'home';
+  page = name;
+  document.querySelectorAll('.page').forEach(e => e.hidden = e.dataset.page !== name);
+  document.querySelectorAll('.nav').forEach(b => b.classList.toggle('active', b.dataset.go === name));
+  $('pageTitle').textContent = name === 'home' ? 'KashPick' : PAGES[name];
+  openMenu(false);
+  try { history.replaceState(null, '', name === 'home' ? location.pathname : '#' + name); } catch {}
+  window.scrollTo(0, 0);
+  if (name === 'conn' && typeof loadStatus === 'function') loadStatus();
+  if (name === 'risk' && typeof loadLive === 'function') loadLive();
+}
+$('menuBtn').onclick = () => openMenu(true); $('scrim').onclick = () => openMenu(false);
+document.querySelectorAll('.nav').forEach(b => b.onclick = () => go(b.dataset.go));
 let cur = null, curKey = null, cash = 0;
 const keyOf = p => p.legs.map(l => l.ticker + ':' + l.side).join('|');
 const perContract = p => p.legs.reduce((t, l) => t + l.price + l.fee, 0);
@@ -245,7 +292,7 @@ async function refresh() {
     $('pick').innerHTML = s.pick ? candHtml(s.pick, true)
       : '<div class="card empty">No bet clears the bar right now.<br>Sitting out is a valid pick.</div>';
     $('top').innerHTML = s.top.slice(1).map(p => candHtml(p, false)).join('') || '<div class="empty">None</div>';
-    $('kBtn').hidden = !s.kalshi || !s.kalshi.enabled;
+    $('kBtn').hidden = $('navRisk').hidden = !s.kalshi || !s.kalshi.enabled;
     if (s.kalshi && !$('kPanel').dataset.init) {
       $('kPanel').dataset.init = 1;
       showPassBox(!getPass());
@@ -278,7 +325,7 @@ function showPassBox(show) { $('passBox').hidden = !show; }
 async function authFetch(url, opts = {}) {
   const pass = $('kPass').value || getPass();
   const r = await fetch(url, { ...opts, headers: { ...(opts.headers || {}), 'content-type': 'application/json', 'x-passcode': pass } });
-  if (r.status === 401 || r.status === 429) { if (r.status === 401) setPass(''); $('kPanel').hidden = false; showPassBox(true); }
+  if (r.status === 401 || r.status === 429) { if (r.status === 401) setPass(''); if (page !== 'conn') go('conn'); showPassBox(true); }
   else if (pass && r.ok) { setPass(pass); showPassBox(false); }
   return r;
 }
@@ -311,7 +358,6 @@ async function loadStatus() {
     } else if (j.savedButUnreadable) say('tMsg', 'A saved Telegram connection could not be read (passcode changed?). Connect again.', 'neg');
   }
 }
-$('kBtn').onclick = () => { $('kPanel').hidden = !$('kPanel').hidden; if (!$('kPanel').hidden) loadStatus(); };
 
 $('kGo').onclick = async () => {
   say('kMsg', 'Checking with Kalshi…'); $('kGo').disabled = true;
@@ -399,10 +445,11 @@ $('mGo').onclick = async () => {
   } catch { text = 'Network error. Check Kalshi before trying again.'; }
   $('modal').hidden = true;
   $('msg').textContent = text; $('msg').className = 'dim ' + cls;
-  await refresh(); if (!$('kPanel').hidden) loadLive();
+  await refresh(); if (page === 'risk') loadLive();
 };
 
-refresh(); setInterval(refresh, 30000);
+window.addEventListener('hashchange', () => { if (location.hash.slice(1) !== page) go(location.hash.slice(1)); });
+go(location.hash.slice(1)); refresh(); setInterval(refresh, 30000);
 </script>
 </body>
 </html>
