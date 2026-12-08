@@ -62,27 +62,91 @@ function liveFit(l, r, key) {
   if (p.type !== 'single') return { single: false };
   const leg = p.legs[0], per = leg.price + leg.fee;
   const bal = balCache && Date.now() - balCache.at < 600000 ? balCache.b.balance : null;
-  const caps = [['per-order limit', s.perTrade], ['daily limit left', s.daily - r.spentToday], ['open exposure left', s.maxOpen - r.openExposure]];
-  if (bal != null) caps.push(['% of balance limit', bal * s.maxPctBalance / 100]);
-  caps.sort((a, b) => a[1] - b[1]);
-  const maxAmount = Math.max(0, Math.floor(caps[0][1] * 100) / 100);
+  const { maxAmount, limitedBy } = live.capsFor(s, r, bal);
   const blockers = [];
   if (!s.enabled) blockers.push('Real orders are off');
   if (r.blocked) blockers.push(r.blocked);
   if (r.openCount >= (s.maxOpenBets ?? 10)) blockers.push('Open bets limit reached (' + r.openCount + ' of ' + (s.maxOpenBets ?? 10) + ')');
   if (r.openTickers.has(leg.ticker)) blockers.push('You already have an open real order on this market');
-  if (maxAmount < 1) blockers.push('No room left under ' + caps[0][0]);
+  if (maxAmount < 1) blockers.push('No room left under ' + limitedBy);
   return { single: true, ticker: leg.ticker, side: leg.side, priceCents: Math.round(leg.price * 100), perContract: per, maxAmount,
-    maxContracts: Math.floor(maxAmount / per), limitedBy: caps[0][0], balance: bal, blockers };
+    maxContracts: Math.floor(maxAmount / per), limitedBy, balance: bal, blockers };
 }
 
+
+// Places one real order. Used by the Place real order button (after the confirmation) and by auto-trading.
+async function placeRealOrder(cand, amount, { auto = false } = {}) {
+  if (liveBusy) return { code: 429, body: { ok: false, error: 'Another order is being placed. Wait a moment.' } };
+  liveBusy = true;
+  try {
+    const creds = vault.load(PASSCODE);
+    if (!creds) return { code: 400, body: { ok: false, error: 'Connect your Kalshi key first' } };
+    const key = crypto.createPrivateKey(creds.pem);
+    let quote, bal;
+    try { quote = await fetchQuote(cand.legs[0].ticker); } catch { return { code: 502, body: { ok: false, error: 'Could not get a fresh price. Nothing was ordered.' } }; }
+    try { bal = await getBalance(creds.keyId, key); balCache = { at: Date.now(), b: bal }; } catch { return { code: 502, body: { ok: false, error: 'Could not read your Kalshi balance. Nothing was ordered.' } }; }
+
+    const ledger = live.load();
+    const plan = live.planOrder({ pick: cand, amount, quote, settings: ledger.settings, spent: live.spentToday(ledger), balance: bal.balance, risk: live.riskStatus(ledger) });
+    if (!plan.ok) return { code: 400, body: { ok: false, error: plan.error } };
+
+    // Write the intent to disk BEFORE calling Kalshi, so a crash can never lose track of an order. Spend is the full amount until we know better.
+    const clientOrderId = crypto.randomUUID();
+    const rec = { id: clientOrderId, ts: Date.now(), ...plan.order, auto, closeTs: quote.closeTs, label: `${cand.legs[0].title} — ${cand.legs[0].subtitle}`.slice(0, 160), status: 'pending', spend: plan.order.notional };
+    ledger.orders.push(rec); live.save(ledger);
+    try {
+      Object.assign(rec, live.summarizeResponse(await authedPost(creds.keyId, key, ORDER_PATH, live.orderBody(plan.order, clientOrderId)), plan.order));
+    } catch (e) {
+      if (e.status >= 400 && e.status < 500) { rec.status = 'rejected'; rec.spend = 0; rec.error = e.message; }
+      else { rec.status = 'unknown'; rec.error = e.message || 'no response'; } // may have gone through: keep it counted
+    }
+    live.save(ledger);
+    const summary = { count: rec.count, limitCents: rec.limitCents, fills: rec.fills ?? null, spend: rec.spend, label: rec.label, side: rec.side };
+    if (rec.status === 'rejected') return { code: 400, body: { ok: false, error: `Kalshi rejected the order (${rec.error}). Nothing was spent.` } };
+    if (rec.status === 'unknown') return { code: 502, body: { ok: false, unknown: true, error: `Could not confirm the order (${rec.error}). Check Kalshi before trying again; it is counted against today's limit.` } };
+    return { code: 200, body: { ok: true, status: rec.status, ...summary } };
+  } catch (e) { return { code: 500, body: { ok: false, error: 'Order failed before it was sent. Nothing was spent.' } }; }
+  finally { liveBusy = false; }
+}
+
+// ---- Auto-trading: enter the best bet on its own, within every limit. Off unless you turn it on. ----
+let autoBusy = false, autoLastAt = 0;
+const autoSkip = new Map(); // pick key -> retry-after time, after a refusal
+async function autoEnter() {
+  if (autoBusy || liveBusy || !PASSCODE) return;
+  const l = live.load();
+  if (!l.settings.enabled || !l.settings.autoTrade) return;
+  if (Date.now() - autoLastAt < 60000) return;
+  const cand = live.autoCandidate(state.top.filter(c => !(autoSkip.get(keyOf(c)) > Date.now())), l, live.riskStatus(l));
+  if (!cand) return;
+  autoBusy = true;
+  try {
+    const bal = balCache && Date.now() - balCache.at < 120000 ? balCache.b.balance : undefined;
+    const { maxAmount } = live.capsFor(l.settings, live.riskStatus(l), bal);
+    const amount = Math.min(l.settings.autoAmount, maxAmount);
+    if (amount < 1) return;
+    autoLastAt = Date.now();
+    const r = await placeRealOrder(cand, amount, { auto: true });
+    const c = tgCreds(), leg = cand.legs[0];
+    if (r.body.ok) {
+      if (c) tg.sendMessage(c.token, c.chatId, r.body.fills === 0 ? `🤖 Auto-trade: order not filled (price moved): ${r.body.label}` : `🤖 Auto-bought ${leg.side.toUpperCase()} @ ${Math.round(leg.price * 100)}c: ${r.body.label}\n${r.body.fills ?? r.body.count} contracts for $${Number(r.body.spend).toFixed(2)}. Est. ${(cand.ev * 100).toFixed(1)}% net return.`).catch(() => {});
+    } else {
+      autoSkip.set(keyOf(cand), Date.now() + 5 * 60000);
+      if (r.body.unknown) { // we cannot tell whether it went through: stop trading on its own until you look
+        const l2 = live.load(); l2.settings.autoTrade = false; l2.pausedReason = 'unknown'; live.save(l2);
+        if (c) tg.sendMessage(c.token, c.chatId, `🛑 Auto-trading switched off: an order could not be confirmed. Check Kalshi, then turn it back on.\n${r.body.error}`).catch(() => {});
+      }
+    }
+  } catch (e) { console.error('auto-enter failed:', e.message); }
+  finally { autoBusy = false; }
+}
 
 // ---- Backtest (background job; one at a time) ----
 const bt = { running: false, progress: '', error: null, result: null, params: null, finishedAt: null };
 async function runBacktestJob(p) {
   Object.assign(bt, { running: true, progress: 'Starting…', error: null, result: null, params: p, finishedAt: null });
   try {
-    const data = await loadSample({ days: p.days, maxEvents: p.maxEvents, cacheFile: path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'backtest_cache.json'),
+    const data = await loadSample({ days: p.days, maxEvents: p.maxEvents, maxMarkets: Math.max(1500, p.maxEvents * 8), cacheFile: path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'backtest_cache.json'),
       pauseMs: Number(process.env.BACKTEST_PAUSE_MS ?? 350), onProgress: t => { bt.progress = t; } });
     bt.progress = 'Replaying…';
     const r = runBacktest(data.sample, { stake: p.stake, minEv: p.minEv, stepHours: 3 });
@@ -104,7 +168,7 @@ async function settleLiveOrders() {
 // ---- Cash out: sell an open real position back to the market (manual button or automatic target) ----
 const quotes = new Map();     // ticker -> latest quote seen for a held market
 const cashing = new Set();    // order ids with a sell in flight
-async function cashOutOrder(id, { auto = false } = {}) {
+async function cashOutOrder(id, { auto = false, why = 'target' } = {}) {
   if (cashing.has(id)) return { ok: false, error: 'A sell for this trade is already in progress' };
   cashing.add(id);
   try {
@@ -119,7 +183,8 @@ async function cashOutOrder(id, { auto = false } = {}) {
     try { q = await fetchQuote(o.ticker); } catch { return { ok: false, error: 'Could not get a fresh price. Nothing was sold.' }; }
     const v = live.cashOutValue(o, q);
     if (!v) return { ok: false, error: 'Nobody is bidding right now. Nothing was sold.' };
-    if (auto && v.ret < l.settings.cashOutPct / 100) return { ok: false, skipped: true };
+    if (auto && why === 'target' && v.ret < l.settings.cashOutPct / 100) return { ok: false, skipped: true };
+    if (auto && why === 'stop' && v.ret > -l.settings.stopLossPct / 100) return { ok: false, skipped: true };
     o.cashOutTryAt = Date.now(); live.save(l); // write-ahead, and the pause between automatic tries
     let json;
     try { json = await authedPost(creds.keyId, key, ORDER_PATH, live.cashOutBody(o, q, crypto.randomUUID())); }
@@ -132,7 +197,7 @@ async function cashOutOrder(id, { auto = false } = {}) {
     live.save(l);
     if (r.status === 'unfilled') return { ok: false, error: 'Not sold: no buyer at that price right now. Try again in a moment.' };
     const c = tgCreds();
-    if (c) tg.sendMessage(c.token, c.chatId, `💰 ${auto ? 'Auto cash-out' : 'Cashed out'}: ${o.label || o.ticker}\n${r.sold} contracts for $${r.proceeds.toFixed(2)} (${r.pnl >= 0 ? '+' : '−'}$${Math.abs(r.pnl).toFixed(2)})${r.status === 'partial' ? ' — only part sold, the rest is still open' : ''}`).catch(() => {});
+    if (c) tg.sendMessage(c.token, c.chatId, `💰 ${auto ? (why === 'stop' ? 'Auto stop-loss' : 'Auto cash-out') : 'Cashed out'}: ${o.label || o.ticker}\n${r.sold} contracts for $${r.proceeds.toFixed(2)} (${r.pnl >= 0 ? '+' : '−'}$${Math.abs(r.pnl).toFixed(2)})${r.status === 'partial' ? ' — only part sold, the rest is still open' : ''}`).catch(() => {});
     return { ok: true, ...r };
   } finally { cashing.delete(id); }
 }
@@ -147,12 +212,14 @@ async function cashOutWatch() {
     if (!open.length) return;
     const fresh = await fetchMarketsByTickers([...new Set(open.map(o => o.ticker))]);
     for (const f of fresh) quotes.set(f.ticker, { yesBid: f.yesBid, noBid: f.noBid, yesAsk: f.yesAsk, at: Date.now() });
-    const pct = l.settings.cashOutPct;
-    if (!(pct > 0)) return;
+    const pct = l.settings.cashOutPct, stop = l.settings.stopLossPct;
+    if (!(pct > 0) && !(stop > 0)) return;
     for (const o of open) {
       if (o.cashOutState === 'unknown' || Date.now() - (o.cashOutTryAt || 0) < 30000) continue;
       const v = live.cashOutValue(o, quotes.get(o.ticker));
-      if (v && v.ret >= pct / 100) await cashOutOrder(o.id, { auto: true });
+      if (!v) continue;
+      if (pct > 0 && v.ret >= pct / 100) await cashOutOrder(o.id, { auto: true, why: 'target' });
+      else if (stop > 0 && v.ret <= -stop / 100) await cashOutOrder(o.id, { auto: true, why: 'stop' });
     }
   } catch (e) { console.error('cash-out watch failed:', e.message); }
   finally { cashChecking = false; }
@@ -175,6 +242,7 @@ async function scan() {
     state.lastScanAt = now;
     const ledger = paper.autoLog(state.pick);
     await maybeAlert(state.pick);
+    await autoEnter();
     await settleLiveOrders().catch(e => console.error('live settle failed:', e.message));
     if (!MOCK) await paper.settleOpen(fetchMarket, ledger);
   } catch (e) {
@@ -202,6 +270,7 @@ async function quickCheck() {
     publish(scoreMarkets([...universe.values()], now), now);
     paper.autoLog(state.pick);
     await maybeAlert(state.pick);
+    await autoEnter();
   } catch (e) {
     console.error('quick check failed:', e.message); // keep the last good picks; the next check or sweep retries
   }
@@ -351,10 +420,10 @@ http.createServer(async (req, res) => {
     try {
       const b = JSON.parse(await readBody(req, 1024));
       const days = Number(b.days), stake = Number(b.stake), minEv = Number(b.minEvPct) / 100, maxEvents = Number(b.maxEvents);
-      if (!(days >= 1 && days <= 60)) return send(res, 400, { ok: false, error: 'Days must be between 1 and 60' });
+      if (!(days >= 1 && days <= 180)) return send(res, 400, { ok: false, error: 'Days must be between 1 and 180' });
       if (!(stake >= 1 && stake <= 1000)) return send(res, 400, { ok: false, error: 'Stake must be between $1 and $1000' });
       if (!(minEv >= 0 && minEv <= 0.5)) return send(res, 400, { ok: false, error: 'Minimum net return must be between 0% and 50%' });
-      if (!(maxEvents >= 5 && maxEvents <= 300)) return send(res, 400, { ok: false, error: 'Sample size must be between 5 and 300 events' });
+      if (!(maxEvents >= 5 && maxEvents <= 1500)) return send(res, 400, { ok: false, error: 'Sample size must be between 5 and 1500 events' });
       runBacktestJob({ days, stake, minEv, maxEvents });
       return send(res, 200, { ok: true });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
@@ -392,41 +461,14 @@ http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/live/order' && req.method === 'POST') {
     if (!authCheck(req, res, { required: true })) return;
-    if (liveBusy) return send(res, 429, { ok: false, error: 'Another order is being placed. Wait a moment.' });
-    liveBusy = true;
     try {
       const b = JSON.parse(await readBody(req, 2048));
       if (b.confirm !== true) return send(res, 400, { ok: false, error: 'Confirmation required' });
       const cand = state.top.find(c => keyOf(c) === b.key);
       if (!cand) return send(res, 409, { ok: false, error: 'That pick just changed. Check the new one.' });
-      const creds = vault.load(PASSCODE);
-      if (!creds) return send(res, 400, { ok: false, error: 'Connect your Kalshi key first' });
-      const key = crypto.createPrivateKey(creds.pem);
-      let quote, bal;
-      try { quote = await fetchQuote(cand.legs[0].ticker); } catch { return send(res, 502, { ok: false, error: 'Could not get a fresh price. Nothing was ordered.' }); }
-      try { bal = await getBalance(creds.keyId, key); } catch { return send(res, 502, { ok: false, error: 'Could not read your Kalshi balance. Nothing was ordered.' }); }
-
-      const ledger = live.load();
-      const plan = live.planOrder({ pick: cand, amount: Number(b.amount), quote, settings: ledger.settings, spent: live.spentToday(ledger), balance: bal.balance, risk: live.riskStatus(ledger) });
-      if (!plan.ok) return send(res, 400, { ok: false, error: plan.error });
-
-      // Write the intent to disk BEFORE calling Kalshi, so a crash can never lose track of an order. Spend is the full amount until we know better.
-      const clientOrderId = crypto.randomUUID();
-      const rec = { id: clientOrderId, ts: Date.now(), ...plan.order, closeTs: quote.closeTs, label: `${cand.legs[0].title} — ${cand.legs[0].subtitle}`.slice(0, 160), status: 'pending', spend: plan.order.notional };
-      ledger.orders.push(rec); live.save(ledger);
-      try {
-        Object.assign(rec, live.summarizeResponse(await authedPost(creds.keyId, key, ORDER_PATH, live.orderBody(plan.order, clientOrderId)), plan.order));
-      } catch (e) {
-        if (e.status >= 400 && e.status < 500) { rec.status = 'rejected'; rec.spend = 0; rec.error = e.message; }
-        else { rec.status = 'unknown'; rec.error = e.message || 'no response'; } // may have gone through: keep it counted
-      }
-      live.save(ledger);
-      const summary = { count: rec.count, limitCents: rec.limitCents, fills: rec.fills ?? null, spend: rec.spend };
-      if (rec.status === 'rejected') return send(res, 400, { ok: false, error: `Kalshi rejected the order (${rec.error}). Nothing was spent.` });
-      if (rec.status === 'unknown') return send(res, 502, { ok: false, error: `Could not confirm the order (${rec.error}). Check Kalshi before trying again; it is counted against today's limit.` });
-      return send(res, 200, { ok: true, status: rec.status, ...summary });
+      const r = await placeRealOrder(cand, Number(b.amount));
+      return send(res, r.code, r.body);
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
-    finally { liveBusy = false; }
   }
   if (url.pathname === '/api/take' && req.method === 'POST') {
     if (!authCheck(req, res, { required: false })) return;

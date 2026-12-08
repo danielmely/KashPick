@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fee } from './scoring.js';
 
 export const LIMITS = { perTradeHard: 100, dailyHard: 500, lossHard: 500, openHard: 1000, pctMin: 1, pctMax: 25, streakMax: 10, openBetsMax: 10, slip: 0.02, minCloseMin: 10 };
-export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3, maxOpenBets: 10, cashOutPct: 0 };
+export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3, maxOpenBets: 10, cashOutPct: 0, autoTrade: false, autoAmount: 5, autoMinEvPct: 4, autoMinConf: 60, stopLossPct: 0, accountWide: true };
 const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'live.json');
 
 export function load() {
@@ -50,6 +50,21 @@ export function validateSettings(inp, cur) {
     if (!(v === 0 || (Number.isFinite(v) && v >= 5 && v <= 500))) return { error: 'Cash out target must be Off, or between 5% and 500%' };
     out.cashOutPct = v;
   }
+  if (typeof inp.autoTrade === 'boolean') out.autoTrade = inp.autoTrade;
+  if (typeof inp.accountWide === 'boolean') out.accountWide = inp.accountWide;
+  if (inp.stopLossPct !== undefined) {
+    const v = Number(inp.stopLossPct);
+    if (!(v === 0 || (Number.isFinite(v) && v >= 10 && v <= 90))) return { error: 'Stop-loss must be Off, or between 10% and 90%' };
+    out.stopLossPct = v;
+  }
+  for (const [k, min, max, label] of [['autoAmount', 1, LIMITS.perTradeHard, 'Auto-trade amount'], ['autoMinEvPct', 1, 50, 'Auto-trade minimum return'], ['autoMinConf', 30, 100, 'Auto-trade minimum confidence']]) {
+    if (inp[k] === undefined) continue;
+    const v = Number(inp[k]);
+    if (!Number.isFinite(v) || v < min || v > max) return { error: `${label} must be between ${min}${k === 'autoAmount' ? '' : '%'} and ${max}${k === 'autoAmount' ? '' : '%'}`.replace(/^(Auto-trade amount must be between )(\d+) and (\d+)/, '$1$$$2 and $$$3') };
+    out[k] = Math.round(v * 100) / 100;
+  }
+  if (out.autoAmount > out.perTrade && !out.autoTrade) out.autoAmount = out.perTrade;
+  if (out.autoAmount > out.perTrade) return { error: 'Auto-trade amount cannot be higher than the per-order limit' };
   if (out.perTrade > out.daily) return { error: 'Per-order limit cannot be higher than the daily limit' };
   if (out.perTrade > out.maxOpen) return { error: 'Open exposure limit cannot be lower than the per-order limit' };
   return { settings: out };
@@ -57,6 +72,35 @@ export function validateSettings(inp, cur) {
 
 // ---- risk state, derived from the order log ----
 export const isOpen = o => !o.settled && ['filled', 'partial', 'submitted', 'unknown'].includes(o.status);
+
+// ---- whole-account view: bets held on Kalshi that were not placed through KashPick ----
+let account = { at: 0, positions: [] };
+export function setAccount(positions, at = Date.now()) { account = { at, positions }; }
+const SNAPSHOT_MAX_AGE = 120000;
+export const accountFresh = (now = Date.now()) => now - account.at < SNAPSHOT_MAX_AGE;
+const heldBy = o => (Number.isFinite(o.fills) && o.fills > 0 ? o.fills : o.count || 0);
+
+// Positions on the account beyond what the app's own open orders explain. Empty when the setting is off or the snapshot is stale.
+export function externalPositions(l, now = Date.now()) {
+  if (!l.settings.accountWide || !accountFresh(now)) return [];
+  const tracked = new Map();
+  for (const o of l.orders.filter(isOpen)) tracked.set(o.ticker + '|' + o.side, (tracked.get(o.ticker + '|' + o.side) || 0) + heldBy(o));
+  const out = [];
+  for (const p of account.positions) {
+    const extra = p.contracts - (tracked.get(p.ticker + '|' + p.side) || 0);
+    if (!(extra >= 0.01) || !(p.contracts > 0)) continue;
+    out.push({ ticker: p.ticker, side: p.side, contracts: Math.round(extra * 100) / 100, exposure: Math.round(p.exposure * (extra / p.contracts) * 100) / 100 });
+  }
+  return out;
+}
+
+// Parse GET /portfolio/positions (YES positive, NO negative; dollar strings).
+export function parsePositions(json) {
+  return (json?.market_positions || []).map(p => {
+    const n = Number(p.position_fp ?? p.position);
+    return { ticker: p.ticker, side: n < 0 ? 'no' : 'yes', contracts: Math.abs(n), exposure: Number(p.market_exposure_dollars ?? Number(p.market_exposure) / 100) };
+  }).filter(p => p.ticker && Number.isFinite(p.contracts) && p.contracts > 0 && Number.isFinite(p.exposure));
+}
 
 export function riskStatus(l, now = Date.now()) {
   const today = etDay(now);
@@ -74,6 +118,9 @@ export function riskStatus(l, now = Date.now()) {
     dailyLoss: Math.max(0, -Math.round(realized * 100) / 100),
     streak,
   };
+  const ext = externalPositions(l, now);
+  r.externalCount = ext.length;
+  for (const e of ext) { r.openExposure = Math.round((r.openExposure + e.exposure) * 100) / 100; if (!r.openTickers.has(e.ticker)) r.openCount++; r.openTickers.add(e.ticker); }
   r.blocked = r.dailyLoss >= l.settings.maxDailyLoss ? `Daily loss limit reached (lost $${r.dailyLoss.toFixed(2)} today). Orders resume tomorrow.`
     : streak >= l.settings.streakLimit ? `Paused after ${streak} losses in a row. Turn real orders back on to continue.` : null;
   return r;
@@ -189,6 +236,8 @@ export function realStats(l, now = Date.now()) {
   const open = filled.filter(isOpen);
   const contracts = o => (Number.isFinite(o.fills) && o.fills > 0 ? o.fills : o.count || 0);
   const day = etDay(now);
+  const ext = externalPositions(l, now);
+  const extView = ext.map(e => ({ id: `ext:${e.ticker}:${e.side}`, external: true, cashed: false, ts: now, ticker: e.ticker, label: e.ticker, side: e.side, contracts: e.contracts, entry: e.contracts ? r2(e.exposure / e.contracts * 100) / 100 : null, spend: e.exposure, settled: false, pnl: null, ifWin: r2(e.contracts - e.exposure), ifLose: r2(-e.exposure), status: 'filled' }));
   const sum = (a, f) => r2(a.reduce((t, o) => t + f(o), 0));
   const view = o => ({ id: o.id, cashed: o.result === 'cashed', ts: o.ts, ticker: o.ticker, label: o.label || o.ticker, side: o.side, contracts: contracts(o), entry: contracts(o) ? r2(o.spend / contracts(o) * 100) / 100 : null,
     spend: o.spend, settled: Boolean(o.settled), pnl: o.pnl ?? null, ifWin: r2(contracts(o) - o.spend), ifLose: r2(-o.spend), status: o.status });
@@ -196,9 +245,9 @@ export function realStats(l, now = Date.now()) {
     entered: filled.length,
     completed: { n: done.length, wins: done.filter(o => o.pnl > 0).length, losses: done.filter(o => o.pnl <= 0).length, staked: sum(done, o => o.spend), pnl: sum(done, o => o.pnl) },
     today: { pnl: sum(done.filter(o => etDay(o.settledAt) === day), o => o.pnl), entered: filled.filter(o => etDay(o.ts) === day).length },
-    open: { n: open.length, atRisk: sum(open, o => o.spend), ifAllWin: sum(open, o => contracts(o) - o.spend), ifAllLose: sum(open, o => -o.spend),
-      expected: open.every(o => Number.isFinite(o.estProb)) ? sum(open, o => o.estProb * contracts(o) - o.spend) : null },
-    trades: [...open.map(view), ...done.slice().sort((a, b) => b.settledAt - a.settledAt).slice(0, 20).map(view)],
+    open: { n: open.length + ext.length, external: ext.length, atRisk: r2(sum(open, o => o.spend) + sum(ext, e => e.exposure)), ifAllWin: r2(sum(open, o => contracts(o) - o.spend) + sum(ext, e => e.contracts - e.exposure)), ifAllLose: r2(sum(open, o => -o.spend) - sum(ext, e => e.exposure)),
+      expected: !ext.length && open.every(o => Number.isFinite(o.estProb)) ? sum(open, o => o.estProb * contracts(o) - o.spend) : null },
+    trades: [...extView.map(x => x), ...open.map(view), ...done.slice().sort((a, b) => b.settledAt - a.settledAt).slice(0, 20).map(view)],
   };
 }
 
@@ -243,4 +292,29 @@ export function applyCashOut(l, o, json, now = Date.now(), auto = false) {
   l.orders.push({ ...o, id: (o.id || 'x') + '-cash', fills: part, spend: spendPart, settled: true, settledAt: now, result: 'cashed', pnl, cashOut: { ts: now, auto, proceeds, fills: part } });
   o.fills = Math.round((n - part) * 100) / 100; o.spend = Math.round((o.spend - spendPart) * 100) / 100;
   return { status: 'partial', sold: part, proceeds, pnl };
+}
+
+// ---- automatic entry ----
+// The largest order the limits allow right now, and which limit is the tightest.
+export function capsFor(settings, risk, balance) {
+  const caps = [['per-order limit', settings.perTrade], ['daily limit left', settings.daily - risk.spentToday], ['open exposure left', settings.maxOpen - risk.openExposure]];
+  if (Number.isFinite(balance)) caps.push(['% of balance limit', balance * settings.maxPctBalance / 100]);
+  caps.sort((a, b) => a[1] - b[1]);
+  return { maxAmount: Math.max(0, Math.floor(caps[0][1] * 100) / 100), limitedBy: caps[0][0] };
+}
+
+// First pick the bot is willing to buy on its own: a single bet that clears the auto thresholds, on a market it has not touched in 24h.
+export function autoCandidate(top, l, risk, now = Date.now()) {
+  const s = l.settings;
+  if (!s.enabled || !s.autoTrade || risk.blocked) return null;
+  if ((risk.openCount ?? 0) >= (s.maxOpenBets ?? 10)) return null;
+  const recent = new Set(l.orders.filter(o => now - o.ts < 24 * 3600e3 && o.status !== 'rejected').map(o => o.ticker));
+  for (const c of top) {
+    if (c.type !== 'single') continue;
+    const t = c.legs[0].ticker;
+    if (c.ev < s.autoMinEvPct / 100 || c.confidence < s.autoMinConf / 100) continue;
+    if (risk.openTickers.has(t) || recent.has(t)) continue;
+    return c;
+  }
+  return null;
 }

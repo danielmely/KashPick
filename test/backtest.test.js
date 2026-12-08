@@ -80,7 +80,7 @@ test('backtest job end to end: validates, loads history, reports results', async
   const call = async (p, body, pass = 'pw') => { const r = await fetch(`http://localhost:${PORT}${p}`, { method: body ? 'POST' : 'GET', headers: { 'x-passcode': pass, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }); return { status: r.status, json: await r.json() }; };
   try {
     assert.equal((await call('/api/backtest/status', null, 'bad')).status, 401);
-    assert.match((await call('/api/backtest/run', { days: 99, stake: 10, minEvPct: 2, maxEvents: 20 })).json.error, /Days must be/);
+    assert.match((await call('/api/backtest/run', { days: 181, stake: 10, minEvPct: 2, maxEvents: 20 })).json.error, /Days must be/);
     assert.match((await call('/api/backtest/run', { days: 7, stake: 0, minEvPct: 2, maxEvents: 20 })).json.error, /Stake/);
     assert.equal((await call('/api/backtest/run', { days: 3, stake: 10, minEvPct: 0, maxEvents: 20 })).json.ok, true);
     let st;
