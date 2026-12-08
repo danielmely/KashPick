@@ -30,11 +30,11 @@ test('shouldAlert: threshold, pair override, disabled, dedupe, cooldown, daily c
   tg.markSent(st, tg.keyOf(pick()), now);
   assert.ok(!tg.shouldAlert(pick(), now + 3600e3, st, cfg), 'same pick within 6h');
   const other = pick({ legs: [{ ...pick().legs[0], ticker: 'T2' }] });
-  assert.ok(!tg.shouldAlert(other, now + 5 * 60e3, st, cfg), 'global cooldown');
-  assert.ok(tg.shouldAlert(other, now + 16 * 60e3, st, cfg), 'new pick after cooldown');
+  assert.ok(!tg.shouldAlert(other, now + 2 * 60e3, st, cfg), 'global cooldown');
+  assert.ok(tg.shouldAlert(other, now + 4 * 60e3, st, cfg), 'new pick after cooldown');
   assert.ok(tg.shouldAlert(pick(), now + 7 * 3600e3, st, cfg), 'same pick again after 6h');
 
-  const busy = { day: '2026-12-08', n: 12, lastAt: 0, sent: {} };
+  const busy = { day: '2026-12-08', n: 30, lastAt: 0, sent: {} };
   assert.ok(!tg.shouldAlert(pick(), now, busy, cfg), 'daily cap');
   assert.ok(tg.shouldAlert(pick(), now + 24 * 3600e3, busy, cfg), 'cap resets next day');
 });
@@ -194,4 +194,13 @@ test('connect without a chat ID finds it from the bot, and explains when nobody 
     assert.equal(fake.msgs.at(-1).chat_id, '777000111');
     assert.ok(!JSON.stringify(ok.json).includes('AAEhBOweik6'));
   } finally { app.kill(); fake.srv.close(); }
+});
+
+test('alertDecision explains why nothing was sent', () => {
+  const now = Date.UTC(2026, 11, 8, 15, 0, 0), cfg = { enabled: true, minEv: 0.04 };
+  const pick = { type: 'single', ev: 0.03, legs: [{ ticker: 'A', side: 'yes' }] };
+  assert.match(tg.alertDecision(pick, now, {}, cfg).reason, /under your alert minimum of 4\.0%/);
+  assert.match(tg.alertDecision(null, now, {}, cfg).reason, /No best bet/);
+  assert.match(tg.alertDecision(pick, now, {}, { ...cfg, enabled: false }).reason, /switched off/);
+  assert.equal(tg.alertDecision({ ...pick, ev: 0.06 }, now, {}, cfg).send, true);
 });

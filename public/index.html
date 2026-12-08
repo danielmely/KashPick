@@ -182,6 +182,7 @@
     <div class="dim" style="margin-top:8px">Alert when net return is at least
       <input class="field" id="tMin" type="number" inputmode="decimal" step="0.5" min="1" max="50" style="width:84px;display:inline-block;margin:0 6px"> %
       <br>Two-leg locks always alert.</div>
+    <div class="dim" id="tLast" style="margin-top:8px"></div>
     <div style="display:flex;gap:8px;margin-top:6px"><button class="btn2" id="tSave">Save</button><button class="btn2" id="tTest">Send test</button></div>
   </div>
   <div id="tForm">
@@ -619,6 +620,7 @@ async function loadStatus() {
       $('tHint').textContent = j.source === 'env' ? '· set on the server' : '· chat …' + (j.chatHint || '');
       $('tDisc').hidden = j.source === 'env';
       $('tOn').checked = j.enabled; $('tMin').value = j.minEvPct;
+      $('tLast').textContent = (j.last ? 'Last check ' + new Date(j.last.at).toLocaleTimeString() + ': ' + j.last.reason : 'No alert check yet') + ' · ' + j.sentToday + ' sent today';
     } else if (j.savedButUnreadable) say('tMsg', 'A saved Telegram connection could not be read (passcode changed?). Connect again.', 'neg');
   }
 }

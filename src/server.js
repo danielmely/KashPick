@@ -49,12 +49,16 @@ const appUrl = () => process.env.APP_URL || (process.env.RAILWAY_PUBLIC_DOMAIN ?
 
 async function maybeAlert(pick) {
   const creds = tgCreds();
-  if (!creds || !pick) return;
   const a = tg.loadAlerts(), now = Date.now();
-  if (!tg.shouldAlert(pick, now, a.state, a.settings)) return;
+  const note = (reason, force) => { // remember the latest decision so the Connections page can say why nothing was sent
+    if (force || a.state.last?.reason !== reason) { a.state.last = { at: now, reason }; tg.saveAlerts(a); }
+  };
+  if (!creds) return note('Telegram is not connected');
+  const d = tg.alertDecision(pick, now, a.state, a.settings);
+  if (!d.send) return note(d.reason);
   const r = await tg.sendMessage(creds.token, creds.chatId, tg.formatAlert(pick, { appUrl: appUrl() }));
-  if (r.ok) { tg.markSent(a.state, tg.keyOf(pick), now); tg.saveAlerts(a); }
-  else console.error('telegram alert failed:', r.error);
+  if (r.ok) { tg.markSent(a.state, tg.keyOf(pick), now); a.state.last = { at: now, reason: 'Sent: ' + (pick.legs[0].subtitle || pick.legs[0].title) }; tg.saveAlerts(a); }
+  else { console.error('telegram alert failed:', r.error); note('Telegram refused the message: ' + r.error); }
 }
 
 // How the current best bet fits the user's risk limits (shown on the Risk page).
@@ -384,7 +388,7 @@ http.createServer(async (req, res) => {
     if (!authCheck(req, res, { required: true })) return;
     const c = tgCreds(), a = tg.loadAlerts(), m = vault.meta('telegram');
     return send(res, 200, { ok: true, configured: Boolean(c), source: c?.source || null, chatHint: c ? String(c.chatId).slice(-4) : null,
-      savedButUnreadable: !c && m.connected, enabled: a.settings.enabled, minEvPct: Math.round(a.settings.minEv * 1000) / 10 });
+      savedButUnreadable: !c && m.connected, enabled: a.settings.enabled, minEvPct: Math.round(a.settings.minEv * 1000) / 10, last: a.state.last || null, sentToday: a.state.day === new Date().toISOString().slice(0, 10) ? (a.state.n || 0) : 0 });
   }
   if (url.pathname === '/api/telegram/connect' && req.method === 'POST') {
     if (!authCheck(req, res, { required: true })) return;
