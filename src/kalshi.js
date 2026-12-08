@@ -88,3 +88,9 @@ export async function fetchMarket(ticker) {
   const m = data.market || data;
   return { ticker: m.ticker, status: m.status, result: m.result };
 }
+
+// Fresh public quote for one market (used to re-check the price right before a real order).
+export async function fetchQuote(ticker) {
+  const data = await getJson(`/markets/${encodeURIComponent(ticker)}`, {}, 2);
+  return normalizeMarket(data.market || data);
+}

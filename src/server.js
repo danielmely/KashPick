@@ -2,19 +2,22 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchOpenMarkets, fetchMarket, debugSamples, scanInfo } from './kalshi.js';
+import { fetchOpenMarkets, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
 import { scoreMarkets } from './scoring.js';
 import * as paper from './paper.js';
 import crypto from 'node:crypto';
 import * as vault from './vault.js';
 import * as tg from './telegram.js';
-import { parsePrivateKey, getBalance } from './kalshiAuth.js';
+import { parsePrivateKey, getBalance, authedPost } from './kalshiAuth.js';
+import * as live from './live.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const SCAN_MS = Number(process.env.SCAN_SECONDS || 120) * 1000;
 const MOCK = process.env.MOCK === '1';
 const PASSCODE = process.env.APP_PASSCODE || '';
+const ORDER_PATH = process.env.KALSHI_ORDER_PATH || '/portfolio/orders';
+let liveBusy = false;
 
 const state = { lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: null, top: [], error: null };
 
@@ -180,6 +183,62 @@ http.createServer(async (req, res) => {
     vault.remove('telegram'); tgCache = null;
     return send(res, 200, { ok: true, configured: Boolean(tgCreds()) });
   }
+  if (url.pathname === '/api/live/status' && req.method === 'GET') {
+    if (!authCheck(req, res, { required: true })) return;
+    const l = live.load();
+    return send(res, 200, { ok: true, settings: l.settings, limits: live.LIMITS, spentToday: live.spentToday(l),
+      orders: l.orders.slice(-10).reverse().map(o => ({ ts: o.ts, ticker: o.ticker, side: o.side, count: o.count, limitCents: o.limitCents, status: o.status, fills: o.fills ?? null, spend: o.spend, error: o.error || null })) });
+  }
+  if (url.pathname === '/api/live/settings' && req.method === 'POST') {
+    if (!authCheck(req, res, { required: true })) return;
+    try {
+      const b = JSON.parse(await readBody(req, 1024));
+      const l = live.load();
+      const v = live.validateSettings(b, l.settings);
+      if (v.error) return send(res, 400, { ok: false, error: v.error });
+      if (v.settings.enabled && !l.settings.enabled && !vault.meta().connected) return send(res, 400, { ok: false, error: 'Connect your Kalshi key first' });
+      l.settings = v.settings; live.save(l);
+      return send(res, 200, { ok: true, settings: l.settings, spentToday: live.spentToday(l) });
+    } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
+  }
+  if (url.pathname === '/api/live/order' && req.method === 'POST') {
+    if (!authCheck(req, res, { required: true })) return;
+    if (liveBusy) return send(res, 429, { ok: false, error: 'Another order is being placed. Wait a moment.' });
+    liveBusy = true;
+    try {
+      const b = JSON.parse(await readBody(req, 2048));
+      if (b.confirm !== true) return send(res, 400, { ok: false, error: 'Confirmation required' });
+      const cand = state.top.find(c => keyOf(c) === b.key);
+      if (!cand) return send(res, 409, { ok: false, error: 'That pick just changed. Check the new one.' });
+      const creds = vault.load(PASSCODE);
+      if (!creds) return send(res, 400, { ok: false, error: 'Connect your Kalshi key first' });
+      const key = crypto.createPrivateKey(creds.pem);
+      let quote, bal;
+      try { quote = await fetchQuote(cand.legs[0].ticker); } catch { return send(res, 502, { ok: false, error: 'Could not get a fresh price. Nothing was ordered.' }); }
+      try { bal = await getBalance(creds.keyId, key); } catch { return send(res, 502, { ok: false, error: 'Could not read your Kalshi balance. Nothing was ordered.' }); }
+
+      const ledger = live.load();
+      const plan = live.planOrder({ pick: cand, amount: Number(b.amount), quote, settings: ledger.settings, spent: live.spentToday(ledger), balance: bal.balance });
+      if (!plan.ok) return send(res, 400, { ok: false, error: plan.error });
+
+      // Write the intent to disk BEFORE calling Kalshi, so a crash can never lose track of an order. Spend is the full amount until we know better.
+      const clientOrderId = crypto.randomUUID();
+      const rec = { id: clientOrderId, ts: Date.now(), ...plan.order, status: 'pending', spend: plan.order.notional };
+      ledger.orders.push(rec); live.save(ledger);
+      try {
+        Object.assign(rec, live.summarizeResponse(await authedPost(creds.keyId, key, ORDER_PATH, live.orderBody(plan.order, clientOrderId)), plan.order));
+      } catch (e) {
+        if (e.status >= 400 && e.status < 500) { rec.status = 'rejected'; rec.spend = 0; rec.error = e.message; }
+        else { rec.status = 'unknown'; rec.error = e.message || 'no response'; } // may have gone through: keep it counted
+      }
+      live.save(ledger);
+      const summary = { count: rec.count, limitCents: rec.limitCents, fills: rec.fills ?? null, spend: rec.spend };
+      if (rec.status === 'rejected') return send(res, 400, { ok: false, error: `Kalshi rejected the order (${rec.error}). Nothing was spent.` });
+      if (rec.status === 'unknown') return send(res, 502, { ok: false, error: `Could not confirm the order (${rec.error}). Check Kalshi before trying again; it is counted against today's limit.` });
+      return send(res, 200, { ok: true, status: rec.status, ...summary });
+    } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
+    finally { liveBusy = false; }
+  }
   if (url.pathname === '/api/take' && req.method === 'POST') {
     if (!authCheck(req, res, { required: false })) return;
     try {
@@ -194,7 +253,7 @@ http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ ok: false, error: 'Bad request' }));
     }
   }
-  if (url.pathname === '/api/state') return json(res, { ...state, mock: MOCK, kalshi: { enabled: Boolean(PASSCODE), ...vault.meta() }, passcodeRequired: Boolean(PASSCODE), telegram: { configured: Boolean((process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) || vault.meta('telegram').connected) }, paper: paper.stats(), positions: paper.load().positions.slice(-25).reverse() });
+  if (url.pathname === '/api/state') return json(res, { ...state, mock: MOCK, kalshi: { enabled: Boolean(PASSCODE), ...vault.meta() }, passcodeRequired: Boolean(PASSCODE), live: { enabled: live.load().settings.enabled }, telegram: { configured: Boolean((process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) || vault.meta('telegram').connected) }, paper: paper.stats(), positions: paper.load().positions.slice(-25).reverse() });
   if (url.pathname === '/api/debug') return json(res, { ...debugSamples, scanInfo });
   if (url.pathname === '/' || url.pathname === '/index.html') {
     res.writeHead(200, { 'content-type': 'text/html' });

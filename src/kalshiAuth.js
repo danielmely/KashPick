@@ -25,24 +25,34 @@ export function signRequest(key, timestamp, method, path) {
   }).toString('base64');
 }
 
-export async function authedGet(keyId, key, path, { base = AUTH_BASE, fetchImpl = fetch } = {}) {
+export async function authedRequest(method, keyId, key, path, body, { base = AUTH_BASE, fetchImpl = fetch } = {}) {
   const url = new URL(base + path);
   const timestamp = String(Date.now());
   const res = await fetchImpl(url, {
+    method,
     headers: {
       accept: 'application/json',
+      ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       'KALSHI-ACCESS-KEY': keyId,
       'KALSHI-ACCESS-TIMESTAMP': timestamp,
-      'KALSHI-ACCESS-SIGNATURE': signRequest(key, timestamp, 'GET', url.pathname),
+      'KALSHI-ACCESS-SIGNATURE': signRequest(key, timestamp, method, url.pathname),
     },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000),
   });
+  let json = null;
+  try { json = await res.json(); } catch { /* no body */ }
   if (!res.ok) {
-    let code = '';
-    try { const j = await res.json(); code = j?.error?.code || j?.code || j?.message || ''; } catch { /* no body */ }
-    throw new Error(`HTTP ${res.status}${code ? ` (${String(code).slice(0, 80)})` : ''}`);
+    const code = json?.error?.code || json?.code || json?.message || '';
+    const err = new Error(`HTTP ${res.status}${code ? ` (${String(code).slice(0, 80)})` : ''}`);
+    err.status = res.status;
+    throw err;
   }
-  return res.json();
+  return json;
 }
+
+export const authedGet = (keyId, key, path, opts) => authedRequest('GET', keyId, key, path, undefined, opts);
+export const authedPost = (keyId, key, path, body, opts) => authedRequest('POST', keyId, key, path, body, opts);
 
 export async function getBalance(keyId, key, opts) {
   const j = await authedGet(keyId, key, '/portfolio/balance', opts);
