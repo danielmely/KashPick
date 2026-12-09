@@ -16,6 +16,7 @@
   .big { font-size:22px; font-weight:700; margin:2px 0 6px; }
   .leg { padding:8px 0; border-top:1px solid var(--line); } .leg:first-of-type { border-top:0; }
   .side { font-weight:700; } .yes { color:var(--good); } .no { color:var(--bad); }
+  .tip { display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px; margin-left:6px; border:1px solid var(--muted,#8a93a6); border-radius:50%; font-size:11px; color:var(--muted,#8a93a6); cursor:pointer; vertical-align:middle; user-select:none; }
   .row { display:flex; justify-content:space-between; gap:12px; min-width:0; } .row > * { min-width:0; } .card { overflow-wrap:anywhere; } .dim { color:var(--dim); font-size:13px; }
   .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; }
   .stats b { display:block; font-size:18px; } .pos { color:var(--good); } .neg { color:var(--bad); }
@@ -208,6 +209,9 @@
   </div>
   <label>Sample size (events)</label>
   <div class="chips" id="bSize"><button class="chip" data-v="60">60</button><button class="chip" data-v="120">120</button><button class="chip" data-v="250">250</button><button class="chip" data-v="600">600</button><button class="chip" data-v="1500">1500</button></div>
+  <label>Learning model<span class="tip" onclick="this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></label>
+  <div class="dim" hidden>Trains on settled markets, then trades each period using only what it learned from earlier periods, and compares that with the built-in rules. Also saves the model for the filters page. Slower than a normal run.</div>
+  <div class="chips" id="bLearn"><button class="chip" data-v="0">Off</button><button class="chip" data-v="1">Compare</button></div>
   <label>Exit rule</label>
   <div class="chips" id="bSell"><button class="chip" data-v="0">Hold to settle</button><button class="chip" data-v="50">Sell at +50%</button><button class="chip" data-v="75">Sell at +75%</button></div>
   <div class="dim" style="margin-bottom:8px">Sell as soon as the best bid would lock in that gain after fees. Uses hourly prices, so a quick spike inside an hour is missed. Two-leg locks are always held.</div>
@@ -235,6 +239,8 @@
   <input class="field" id="fSp" type="number" inputmode="numeric" min="1" max="20" step="1">
   <div class="dim">Minimum 24-hour trading (contracts)</div>
   <input class="field" id="fVol" type="number" inputmode="numeric" min="0" step="50">
+  <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="fLearn"> Use the learning model<span class="tip" onclick="event.preventDefault();this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></label>
+  <div class="dim" hidden>Replaces the built-in price rules with the model trained on the Backtest page (Learning: Compare). It only shifts a price by up to 10 points.</div>
   <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="fPair"> Allow two-leg locks as the best bet (paper only)</label>
   <button class="btn2" id="fSave" style="margin-top:10px">Save</button>
   <button class="btn2" id="fReset" style="margin-top:6px">Reset to defaults</button>
@@ -391,7 +397,10 @@ function paintFit(f) {
   const b = $('useMax'); if (b) b.onclick = () => { setAmt(f.maxAmount); go('home'); };
 }
 
-let bSize = 120, bSell = 0, bTimer = null;
+let bSize = 120, bSell = 0, bLearn = 0, bTimer = null;
+document.querySelectorAll('#bLearn .chip').forEach(b => b.onclick = () => { bLearn = Number(b.dataset.v); paintBLearn(); });
+function paintBLearn() { document.querySelectorAll('#bLearn .chip').forEach(b => b.style.borderColor = Number(b.dataset.v) === bLearn ? 'var(--acc)' : ''); }
+paintBLearn();
 document.querySelectorAll('#bSell .chip').forEach(b => b.onclick = () => { bSell = Number(b.dataset.v); paintBSell(); });
 function paintBSell() { document.querySelectorAll('#bSell .chip').forEach(b => b.style.borderColor = Number(b.dataset.v) === bSell ? 'var(--acc)' : ''); }
 paintBSell();
@@ -412,7 +421,7 @@ function paintBt(st) {
   if (!st.result) { if (!st.running) el.innerHTML = ''; return; }
   const r = st.result, si = r.sampleInfo, sg = x => (x < 0 ? '-' : '+') + money(Math.abs(x));
   if (!st.running) { $('bMsg').textContent = 'Finished ' + new Date(st.finishedAt).toLocaleTimeString() + ' · ' + si.withHistory + ' markets from ' + si.events + ' events, last ' + si.days + ' days'; $('bMsg').className = 'dim'; }
-  if (!r.trades) { el.innerHTML = '<div class="card empty">No bets cleared the bar in this sample.<br>Try a lower minimum return, more days or a larger sample.</div>' + diagCard(r.diag); return; }
+  if (!r.trades) { el.innerHTML = '<div class="card empty">No bets cleared the bar in this sample.<br>Try a lower minimum return, more days or a larger sample.</div>' + diagCard(r.diag) + learnCard(r.learnCompare); return; }
   const row = (k, v, cls) => '<div class="r"><span>' + k + '</span><b class="' + (cls || '') + '">' + v + '</b></div>';
   el.innerHTML = '<div class="card calc">'
     + row('Bets placed', r.trades + ' (' + r.wins + ' won)') + (r.soldEarly ? row('Sold early at target', r.soldEarly + ' of ' + r.trades) : '') + row('Win rate', pct(r.winRate))
@@ -425,8 +434,20 @@ function paintBt(st) {
     + (r.byEdge.length ? '<div class="card calc"><b>Bigger edge, better result?</b>' + r.byEdge.map(b => row((b.lo * 100) + (b.hi >= 10 ? '%+' : '–' + (b.hi * 100) + '%') + ' predicted (' + b.n + ' bets)', 'ROI ' + pct(b.roi), b.roi >= 0 ? 'pos' : 'neg')).join('') + '</div>' : '')
     + '<h3 style="font-size:15px;margin:16px 0 8px">Latest simulated bets</h3>'
     + r.list.slice(0, 15).map(x => '<div class="card"><div class="row"><div><span class="side ' + esc(x.side === 'lock' ? 'yes' : x.side) + '">' + esc(x.side.toUpperCase()) + '</span> ' + x.contracts + '× @ ' + c(x.price) + '</div><div class="' + (x.pnl >= 0 ? 'pos' : 'neg') + '">' + sg(x.pnl) + '</div></div><div class="dim">' + esc(x.label) + '</div></div>').join('')
-    + diagCard(r.diag)
+    + diagCard(r.diag) + learnCard(r.learnCompare)
     + '<div class="warn">Indicative only. It uses hourly price snapshots from a sample of events, not every market the live scanner sees, and past results do not promise future ones. Fees are included.</div>';
+}
+function learnCard(c) {
+  if (!c) return '';
+  if (c.error) return '<div class="card empty">' + c.error + '</div>';
+  const money = v => (v < 0 ? '-$' : '+$') + Math.abs(v).toFixed(2), better = c.llModel < c.llMarket;
+  const row = (a, b) => '<div class="r"><span>' + a + '</span><b>' + b + '</b></div>';
+  const side = (n, t) => row(n, t.trades ? t.trades + ' bets · ' + money(t.pnl) + (t.roi == null ? '' : ' · ' + t.roi + '%') : 'no bets');
+  return '<div class="card calc"><b>Learning model vs rules</b><span class="tip" onclick="this.nextElementSibling.hidden=!this.nextElementSibling.hidden">i</span>'
+    + '<div class="dim" hidden style="margin:6px 0">Each period was traded by a model that had only seen earlier periods, so this is an honest test. Lower prediction error than the market price means it found something real. Small samples are noisy.</div>'
+    + side('Rules', c.rules) + side('Learned', c.learned)
+    + row('Prediction error: market price', c.llMarket.toFixed(4)) + row('Prediction error: model', c.llModel.toFixed(4) + (better ? ' (better)' : ' (not better)'))
+    + row('Markets tested', c.testRows.toLocaleString()) + (c.modelSaved ? '<div class="dim" style="margin-top:6px">Model saved. You can switch it on under Best bet filters.</div>' : '') + '</div>';
 }
 function diagCard(d) {
   if (!d) return '';
@@ -447,7 +468,7 @@ async function btPoll() {
 }
 $('bRun').onclick = async () => {
   $('bMsg').className = 'dim'; $('bMsg').textContent = 'Starting…';
-  const j = await jsonOf(await authFetch('/api/backtest/run', { method: 'POST', body: JSON.stringify({ days: Number($('bDays').value), stake: Number($('bStake').value), minEvPct: Number($('bEv').value), maxEvents: bSize, sellPct: bSell }) }));
+  const j = await jsonOf(await authFetch('/api/backtest/run', { method: 'POST', body: JSON.stringify({ days: Number($('bDays').value), stake: Number($('bStake').value), minEvPct: Number($('bEv').value), maxEvents: bSize, sellPct: bSell, learn: bLearn === 1 }) }));
   if (!j.ok) { $('bMsg').textContent = j.error || 'Could not start'; $('bMsg').className = 'dim neg'; return; }
   btPoll();
 };
@@ -667,10 +688,10 @@ $('tDisc').onclick = async () => {
 
 // ---- Best bet filters ----
 let fDirty = false;
-['fEv','fWin','fConf','fLo','fHi','fHrs','fSp','fVol','fPair'].forEach(id => $(id).addEventListener('input', () => { fDirty = true; }));
+['fEv','fWin','fConf','fLo','fHi','fHrs','fSp','fVol','fPair','fLearn'].forEach(id => $(id).addEventListener('input', () => { fDirty = true; }));
 function paintFilters(f) {
   $('fEv').value = f.minEvPct; $('fWin').value = f.minWinPct; $('fConf').value = f.minConfPct; $('fLo').value = f.minPriceC; $('fHi').value = f.maxPriceC;
-  $('fHrs').value = f.maxHours; $('fSp').value = f.maxSpreadC; $('fVol').value = f.minVolume; $('fPair').checked = f.allowPairs; fDirty = false;
+  $('fHrs').value = f.maxHours; $('fSp').value = f.maxSpreadC; $('fVol').value = f.minVolume; $('fPair').checked = f.allowPairs; $('fLearn').checked = !!f.useLearned; fDirty = false;
 }
 async function loadFilters() { const j = await jsonOf(await fetch('/api/filters')); if (j.ok) paintFilters(j.settings); }
 async function saveFilters(body) {
@@ -678,7 +699,7 @@ async function saveFilters(body) {
   if (j.ok) { paintFilters(j.settings); say('fMsg', 'Saved. The best bet now follows these rules.', 'pos'); await refresh(); } else say('fMsg', j.error || 'Could not save', 'neg');
 }
 $('fSave').onclick = () => saveFilters({ minEvPct: Number($('fEv').value), minWinPct: Number($('fWin').value), minConfPct: Number($('fConf').value), minPriceC: Number($('fLo').value), maxPriceC: Number($('fHi').value),
-  maxHours: Number($('fHrs').value), maxSpreadC: Number($('fSp').value), minVolume: Number($('fVol').value), allowPairs: $('fPair').checked });
+  maxHours: Number($('fHrs').value), maxSpreadC: Number($('fSp').value), minVolume: Number($('fVol').value), allowPairs: $('fPair').checked, useLearned: $('fLearn').checked });
 $('fReset').onclick = () => saveFilters({ reset: true });
 
 // ---- Real orders ----

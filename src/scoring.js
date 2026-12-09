@@ -1,3 +1,4 @@
+import { predict as predictLearned } from './learn.js';
 // Scoring engine: finds the single best bet across all open markets.
 //
 // Signals (each is an *estimate*, not a guarantee):
@@ -20,7 +21,8 @@ export const CFG = {
   maxStakeFrac: 0.05,
   minWinPct: 0,         // minimum profit if the bet wins, as a fraction of cost (0 = no limit)
   minConf: 0,           // minimum confidence (0-1)
-  allowPairs: true,     // allow two-leg locks as the best bet
+  allowPairs: true,
+  learned: null,        // a trained model from learn.js, or null for the built-in calibration     // allow two-leg locks as the best bet
 };
 
 export const fee = (p, rate = CFG.feeRate) => rate * p * (1 - p);
@@ -130,10 +132,10 @@ export function scoreMarkets(markets, now = Date.now()) {
 
   for (const m of ok) {
     const md = mid(m);
-    const cal = calAdj(md);
+    const cal = CFG.learned ? clamp(predictLearned(CFG.learned, m, now) - md, -0.1, 0.1) : calAdj(md); // learned model: price-level/time/volume/momentum effects, capped at 10 points
     const lad = shifts.get(m.ticker) || 0;
     const fairYes = clamp(md + cal + lad, 0.01, 0.99);
-    const confidence = 0.4 + (lad ? 0.2 : 0);
+    const confidence = (CFG.learned ? 0.5 : 0.4) + (lad ? 0.2 : 0);
     if (confidence < CFG.minConf) continue;
     for (const side of ['yes', 'no']) {
       const leg = legOf(m, side);
@@ -145,9 +147,9 @@ export function scoreMarkets(markets, now = Date.now()) {
       if (ev < CFG.minEv) continue;
       if (CFG.minWinPct && (1 - cost) / cost < CFG.minWinPct) continue;
       const kelly = edge / (1 - cost);
-      const signals = ['calibration'].concat(lad ? ['ladder'] : []);
+      const signals = [CFG.learned ? 'learned' : 'calibration'].concat(lad ? ['ladder'] : []);
       const mSide = side === 'yes' ? md : 1 - md;
-      const parts = [`calibration ${((side === 'yes' ? cal : -cal) * 100).toFixed(1)}pt`];
+      const parts = [`${CFG.learned ? 'learned' : 'calibration'} ${((side === 'yes' ? cal : -cal) * 100).toFixed(1)}pt`];
       if (lad) parts.push(`ladder ${((side === 'yes' ? lad : -lad) * 100).toFixed(1)}pt`);
       cands.push({
         type: 'single', legs: [leg], estProb: q, mid: mSide, ev, confidence,

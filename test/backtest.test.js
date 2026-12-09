@@ -112,10 +112,16 @@ test('backtest job end to end: validates, loads history, reports results', async
     assert.equal(hits.candles, 1, 'one batch call for all five markets');
     const lock = st.result.list.find(x => x.type === 'pair');
     assert.ok(lock && lock.won && lock.pnl > 0, 'a two-leg lock is scored from both legs and pays');
+    assert.equal(st.result.learnCompare, null, 'learning only runs when asked');
     // second run uses the on-disk cache: no new candle requests
     await call('/api/backtest/run', { days: 3, stake: 10, minEvPct: 0, maxEvents: 20 });
     for (let i = 0; i < 50; i++) { st = (await call('/api/backtest/status')).json; if (!st.running) break; await new Promise(r => setTimeout(r, 100)); }
     assert.equal(hits.candles, 1, 'cached: no new candle requests');
+    // asking for the learning comparison on a tiny sample degrades to a clear message instead of failing
+    await call('/api/backtest/run', { days: 3, stake: 10, minEvPct: 0, maxEvents: 20, learn: true });
+    for (let i = 0; i < 50; i++) { st = (await call('/api/backtest/status')).json; if (!st.running) break; await new Promise(r => setTimeout(r, 100)); }
+    assert.equal(st.error, null);
+    assert.match(st.result.learnCompare.error, /Not enough settled markets/);
   } finally { child.kill(); srv.close(); }
 });
 

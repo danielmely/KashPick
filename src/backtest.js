@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getJson, normalizeMarket } from './kalshi.js';
 import { scoreMarkets, CFG, fee as feeOf } from './scoring.js';
+import { marketAt, walkForward, train, buildRows, logLoss } from './learn.js';
 
 const H = 3600e3;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -26,10 +27,12 @@ export function snapshotMarkets(sample, t, staleMs = 2 * H) {
     if (!last || t - last.ts > staleMs) continue;
     out.push({ ...normalizeMarket({ ticker: meta.ticker, event_ticker: meta.eventTicker, title: meta.title, yes_sub_title: meta.subtitle,
       yes_bid_dollars: last.yesBid, yes_ask_dollars: last.yesAsk, close_time: new Date(meta.closeTs).toISOString(), status: 'active' }),
-      vol24, oi: last.oi || 0 });
+      vol24, oi: last.oi || 0, ...momentum({ meta, candles }, t) });
   }
   return out;
 }
+
+function momentum(entry, t) { const m = marketAt(entry, t, 99 * H); return m ? { mom3: m.mom3, mom12: m.mom12 } : {}; }
 
 function withCfg(over, fn) {
   const saved = { ...CFG };
@@ -37,7 +40,8 @@ function withCfg(over, fn) {
   try { return fn(); } finally { Object.assign(CFG, saved); }
 }
 
-export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, startTs, endTs, sellPct = 0 } = {}) {
+export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, startTs, endTs, sellPct = 0, learned = null } = {}) {
+  if (learned) return withCfg({ learned }, () => runBacktest(sample, { stepHours, stake, minEv, startTs, endTs, sellPct }));
   const resultMeta = new Map(sample.map(x => [x.meta.ticker, x.meta.closeTs]));
   const candlesOf = new Map(sample.map(x => [x.meta.ticker, x.candles]));
   const resultOf = new Map(sample.map(x => [x.meta.ticker, x.meta.result]));
@@ -194,4 +198,22 @@ export async function loadSample({ days = 30, maxEvents = 100, maxMarkets = 1500
     } catch { /* cache is optional */ }
   }
   return { sample, events: chosen.length, markets: markets.length, withHistory: sample.length };
+}
+
+
+// Rules vs. a model that learns: each period is traded by a model trained only on earlier periods, then compared with the built-in rules over the same periods.
+export function compareLearned(sample, opts = {}) {
+  const wf = walkForward(sample, { folds: 5 });
+  if (!wf || !wf.length) return null;
+  const rules = [], learned = [];
+  for (const f of wf) {
+    const win = { ...opts, startTs: f.startTs, endTs: f.endTs };
+    rules.push(runBacktest(sample, win));
+    learned.push(runBacktest(sample, { ...win, learned: f.model }));
+  }
+  const total = rs => { const t = rs.reduce((a, r) => ({ trades: a.trades + r.trades, wins: a.wins + r.wins, pnl: a.pnl + r.pnl, staked: a.staked + r.staked }), { trades: 0, wins: 0, pnl: 0, staked: 0 }); return { ...t, pnl: Math.round(t.pnl * 100) / 100, staked: Math.round(t.staked * 100) / 100, roi: t.staked ? Math.round(t.pnl / t.staked * 1000) / 10 : null }; };
+  const llM = wf.reduce((a, f) => a + f.llMarket * f.test, 0) / wf.reduce((a, f) => a + f.test, 0), llL = wf.reduce((a, f) => a + f.llModel * f.test, 0) / wf.reduce((a, f) => a + f.test, 0);
+  const all = buildRows(sample.filter(e => e.meta.result === 'yes' || e.meta.result === 'no'));
+  const finalModel = all.length >= 200 ? train(all.length > 60000 ? all.filter((_, i) => i % Math.ceil(all.length / 60000) === 0) : all) : null;
+  return { folds: wf.length, testRows: wf.reduce((a, f) => a + f.test, 0), llMarket: llM, llModel: llL, rules: total(rules), learned: total(learned), finalModel };
 }

@@ -6,7 +6,7 @@ import { CFG } from './scoring.js';
 
 const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'filters.json');
 
-export const DEFAULTS = { minEvPct: 2, minWinPct: 0, minConfPct: 0, minPriceC: 3, maxPriceC: 97, maxHours: 48, maxSpreadC: 6, minVolume: 100, allowPairs: true };
+export const DEFAULTS = { useLearned: false, minEvPct: 2, minWinPct: 0, minConfPct: 0, minPriceC: 3, maxPriceC: 97, maxHours: 48, maxSpreadC: 6, minVolume: 100, allowPairs: true };
 
 // key, min, max, label
 const FIELDS = [
@@ -29,6 +29,7 @@ export function validate(inp, cur = DEFAULTS) {
     out[k] = v;
   }
   if (typeof inp.allowPairs === 'boolean') out.allowPairs = inp.allowPairs;
+  if (typeof inp.useLearned === 'boolean') out.useLearned = inp.useLearned;
   if (out.minPriceC >= out.maxPriceC) return { error: 'Lowest price must be below the highest price' };
   return { settings: out };
 }
@@ -36,7 +37,7 @@ export function validate(inp, cur = DEFAULTS) {
 export function apply(f, cfg = CFG) {
   Object.assign(cfg, {
     minEv: f.minEvPct / 100, minWinPct: f.minWinPct / 100, minConf: f.minConfPct / 100, minAsk: f.minPriceC / 100, maxAsk: f.maxPriceC / 100,
-    maxCloseHours: f.maxHours, maxSpread: f.maxSpreadC / 100, minVolume24: f.minVolume, allowPairs: f.allowPairs,
+    learned: f.useLearned ? loadModel() : null, maxCloseHours: f.maxHours, maxSpread: f.maxSpreadC / 100, minVolume24: f.minVolume, allowPairs: f.allowPairs,
   });
 }
 
@@ -44,3 +45,7 @@ export function load() {
   try { return validate(JSON.parse(fs.readFileSync(FILE(), 'utf8')), DEFAULTS).settings || { ...DEFAULTS }; } catch { return { ...DEFAULTS }; }
 }
 export function save(f) { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(f, null, 2)); }
+
+const MODEL = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'model.json');
+export function loadModel() { try { const m = JSON.parse(fs.readFileSync(MODEL(), 'utf8')); return Array.isArray(m.w) && m.w.length === 9 ? m : null; } catch { return null; } }
+export function saveModel(m) { fs.mkdirSync(path.dirname(MODEL()), { recursive: true }); fs.writeFileSync(MODEL(), JSON.stringify(m)); }

@@ -33,3 +33,7 @@ Both are on the Risk page. **Auto-trading** (off by default) places single bets 
 ## Best bet filters
 
 The "Best bet filters" page sets what counts as a best bet: minimum expected profit, minimum profit if it wins, minimum confidence, price range, time to close (up to 48h), widest bid/ask gap, minimum 24h trading, and whether two-leg locks are allowed. Saved in `filters.json` under DATA_DIR and applied to the shared scoring config, so the home page, runner-ups, auto-trading and the backtest all follow them (the backtest's own "Min net return" box overrides the expected-profit setting for that run).
+
+## Learning model
+
+`src/learn.js` is a logistic model that starts out equal to the market price and learns, from settled markets, where prices are systematically off: price level, time to close, spread, volume, open interest and 3h/12h momentum. Run a backtest with **Learning: Compare** to train it and test it honestly (walk-forward: each period is traded by a model trained only on earlier periods, then compared with the built-in rules and with the market price on prediction error). That run saves `model.json` under DATA_DIR. **Use the learning model** on the Best bet filters page swaps it in for the built-in price rules on the live best bet; it can move a price by at most 10 points. Retrain by running the comparison again. Momentum in live mode builds up from scans since the server started.

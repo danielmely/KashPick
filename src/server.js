@@ -11,7 +11,7 @@ import * as tg from './telegram.js';
 import { parsePrivateKey, getBalance, authedPost, authedGet } from './kalshiAuth.js';
 import * as live from './live.js';
 import * as filters from './filters.js';
-import { loadSample, runBacktest } from './backtest.js';
+import { loadSample, runBacktest, compareLearned } from './backtest.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -156,7 +156,14 @@ async function runBacktestJob(p) {
       pauseMs: Number(process.env.BACKTEST_PAUSE_MS ?? 350), onProgress: t => { bt.progress = t; } });
     bt.progress = 'Replaying…';
     const r = runBacktest(data.sample, { stake: p.stake, minEv: p.minEv, stepHours: 3, sellPct: p.sellPct });
-    bt.result = { ...r, sampleInfo: { events: data.events, markets: data.markets, withHistory: data.withHistory, days: p.days } };
+    let learnCompare = null;
+    if (p.learn) {
+      bt.progress = 'Training and testing the learning model…';
+      const c = compareLearned(data.sample, { stake: p.stake, minEv: p.minEv, stepHours: 3, sellPct: p.sellPct });
+      if (c) { if (c.finalModel) { filters.saveModel(c.finalModel); filters.apply(filters.load()); } const { finalModel, ...rest } = c; learnCompare = { ...rest, modelSaved: Boolean(finalModel) }; }
+      else learnCompare = { error: 'Not enough settled markets to train on. Try more days or a bigger sample.' };
+    }
+    bt.result = { ...r, learnCompare, sampleInfo: { events: data.events, markets: data.markets, withHistory: data.withHistory, days: p.days } };
   } catch (e) { bt.error = e.message; }
   bt.running = false; bt.progress = ''; bt.finishedAt = Date.now();
 }
@@ -261,6 +268,21 @@ function publish(res, now) {
   Object.assign(state, { scanned: res.scanned, eligible: res.eligible, rejected: res.rejected, pick: res.pick, top: res.top, error: null, lastCheckAt: now });
 }
 
+// Recent price history per market (about 13 hours), so the learned model can see momentum.
+const priceHist = new Map();
+function withMomentum(markets, now) {
+  for (const m of markets) {
+    const mid = (m.yesBid + m.yesAsk) / 2;
+    let h = priceHist.get(m.ticker); if (!h) priceHist.set(m.ticker, h = []);
+    if (!h.length || now - h[h.length - 1][0] >= 60000) h.push([now, mid]);
+    while (h.length && now - h[0][0] > 13 * 3600e3) h.shift();
+    const at = ms => { for (let i = h.length - 1; i >= 0; i--) if (h[i][0] <= now - ms) return h[i][1]; return null; };
+    const p3 = at(3 * 3600e3), p12 = at(12 * 3600e3);
+    m.mom3 = p3 == null ? 0 : mid - p3; m.mom12 = p12 == null ? 0 : mid - p12;
+  }
+  return markets;
+}
+
 async function scan() {
   if (scanning) return;
   scanning = true;
@@ -268,7 +290,7 @@ async function scan() {
     const markets = await loadMarkets();
     universe = new Map(markets.map(m => [m.ticker, m]));
     const now = Date.now();
-    publish(scoreMarkets(markets, now), now);
+    publish(scoreMarkets(withMomentum(markets, now), now), now);
     state.lastScanAt = now;
     const ledger = paper.autoLog(state.pick);
     await maybeAlert(state.pick);
@@ -297,7 +319,7 @@ async function quickCheck() {
       universe.set(f.ticker, { ...old, yesBid: f.yesBid, yesAsk: f.yesAsk, noBid: f.noBid, noAsk: f.noAsk, vol24: f.vol24 || old.vol24, oi: f.oi || old.oi, status: f.status || old.status });
     }
     const now = Date.now();
-    publish(scoreMarkets([...universe.values()], now), now);
+    publish(scoreMarkets(withMomentum([...universe.values()], now), now), now);
     paper.autoLog(state.pick);
     await maybeAlert(state.pick);
     await autoEnter();
@@ -455,7 +477,7 @@ http.createServer(async (req, res) => {
       if (!(minEv >= 0 && minEv <= 0.5)) return send(res, 400, { ok: false, error: 'Minimum net return must be between 0% and 50%' });
       if (!(maxEvents >= 5 && maxEvents <= 1500)) return send(res, 400, { ok: false, error: 'Sample size must be between 5 and 1500 events' });
       if (![0, 50, 75].includes(sellPct)) return send(res, 400, { ok: false, error: 'Sell target must be off, 50% or 75%' });
-      runBacktestJob({ days, stake, minEv, maxEvents, sellPct });
+      runBacktestJob({ days, stake, minEv, maxEvents, sellPct, learn: b.learn === true });
       return send(res, 200, { ok: true });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
@@ -466,8 +488,9 @@ http.createServer(async (req, res) => {
       const b = JSON.parse(await readBody(req, 1024));
       const v = b.reset ? { settings: { ...filters.DEFAULTS } } : filters.validate(b, filters.load());
       if (v.error) return send(res, 400, { ok: false, error: v.error });
+      if (v.settings.useLearned && !filters.loadModel()) return send(res, 400, { ok: false, error: 'Train the learning model first: run a backtest with Learning on' });
       filters.save(v.settings); filters.apply(v.settings);
-      if (universe.size) { const now = Date.now(); publish(scoreMarkets([...universe.values()], now), now); } // show the new best bet right away
+      if (universe.size) { const now = Date.now(); publish(scoreMarkets(withMomentum([...universe.values()], now), now), now); } // show the new best bet right away
       return send(res, 200, { ok: true, settings: v.settings });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
