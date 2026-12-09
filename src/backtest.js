@@ -185,6 +185,7 @@ export async function loadSample({ days = 30, maxEvents = 100, maxMarkets = 1500
     let ok = false;
     try {
       const j = await getJson('/markets/candlesticks', { market_tickers: ch.map(x => x.m.ticker).join(','), start_ts: start, end_ts: end, period_interval: 60 }, 3);
+      if (!globalThis.__candleLogged && (j.markets || [])[0]) { globalThis.__candleLogged = true; try { console.log('[backtest-debug] raw candle response', JSON.stringify(j.markets[0]).slice(0, 1500)); } catch {} }
       for (const e of j.markets || []) cache[e.market_ticker || e.ticker] = parseCandles(e);
       ok = Array.isArray(j.markets);
     } catch { /* fall back to one market at a time */ }
@@ -211,6 +212,7 @@ export async function loadSample({ days = 30, maxEvents = 100, maxMarkets = 1500
       fs.mkdirSync(path.dirname(cacheFile), { recursive: true }); fs.writeFileSync(cacheFile, JSON.stringify(keep));
     } catch { /* cache is optional */ }
   }
+  try { const withVol = sample.filter(x => x.candles.some(c => c.vol > 0)).length; console.log('[backtest-debug] sample', JSON.stringify({ markets: sample.length, withVolume: withVol, avgCandles: sample.length ? Math.round(sample.reduce((a, x) => a + x.candles.length, 0) / sample.length) : 0 })); } catch {}
   return { sample, events: chosen.length, markets: markets.length, withHistory: sample.length };
 }
 
