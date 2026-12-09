@@ -25,6 +25,8 @@ export function snapshotMarkets(sample, t, staleMs = 2 * H) {
       if (c.ts > t - 24 * H) vol24 += c.vol || 0;
     }
     if (!last || t - last.ts > staleMs) continue;
+    // some history responses carry no volume at all; fall back to the market's total volume so it is not rejected as untraded
+    if (!candles.some(c => c.vol > 0)) vol24 = Number(meta.lifeVol) || 0;
     out.push({ ...normalizeMarket({ ticker: meta.ticker, event_ticker: meta.eventTicker, title: meta.title, yes_sub_title: meta.subtitle,
       yes_bid_dollars: last.yesBid, yes_ask_dollars: last.yesAsk, close_time: new Date(meta.closeTs).toISOString(), status: 'active' }),
       vol24, oi: last.oi || 0, ...momentum({ meta, candles }, t) });
@@ -56,6 +58,8 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
       if (mk.length < 2) { diag.thin++; continue; }
       const sc = scoreMarkets(mk, t);
       for (const [k, v] of Object.entries(sc.rejected)) diag.rejected[k] = (diag.rejected[k] || 0) + v;
+      diag.marketsSeen = (diag.marketsSeen || 0) + mk.length;
+      diag.marketsPassed = (diag.marketsPassed || 0) + Math.max(0, mk.length - Object.values(sc.rejected).reduce((a, v) => a + v, 0));
       if (!sc.top.length) { // near miss: what was the best bet at this moment if the minimum return were ignored?
         diag.noCandidate++;
         const nm = withCfg({ minEv: -1 }, () => scoreMarkets(mk, t)).pick;
@@ -199,7 +203,7 @@ export async function loadSample({ days = 30, maxEvents = 100, maxMarkets = 1500
   const sample = [];
   for (const m of markets) {
     const candles = cache[m.ticker];
-    if (candles?.length) sample.push({ meta: { ticker: m.ticker, eventTicker: m.event_ticker, title: m.title || m.ticker, subtitle: m.yes_sub_title || m.subtitle || '', closeTs: Date.parse(m.close_time), result: m.result }, candles });
+    if (candles?.length) sample.push({ meta: { lifeVol: mvol(m), ticker: m.ticker, eventTicker: m.event_ticker, title: m.title || m.ticker, subtitle: m.yes_sub_title || m.subtitle || '', closeTs: Date.parse(m.close_time), result: m.result }, candles });
   }
   if (cacheFile) {
     try { // keep the cache bounded to markets seen recently

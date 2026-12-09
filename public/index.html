@@ -457,6 +457,7 @@ function diagCard(d) {
   const names = { noQuote: 'no usable price', wideSpread: 'bid/ask gap over 6c', closingSoon: 'closing within 10 min', closesTooFar: 'closing more than 48h out', illiquid: 'too little trading', noCloseTime: 'no close time' };
   const rej = Object.entries(d.rejected || {}).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => '<div class="r"><span>Market rejected: ' + (names[k] || k) + '</span><b>' + v.toLocaleString() + '</b></div>').join('');
   return '<div class="card calc"><b>Why this many bets?</b><div class="dim" style="margin:4px 0 6px">Every 3 hours the bot looks at what was tradable and takes the best new bet.</div>'
+    + (d.marketsSeen ? '<div class="r"><span>Markets passing the basic screens</span><b>' + Math.round(d.marketsPassed / d.marketsSeen * 100) + '%</b></div>' : '')
     + (d.bestEv && d.bestEv.n ? '<div class="r"><span>Best bet seen, median check</span><b>' + (d.bestEv.median * 100).toFixed(1) + '%</b></div><div class="r"><span>Best bet seen, top 10% of checks</span><b>' + (d.bestEv.p90 * 100).toFixed(1) + '%</b></div><div class="r"><span>Best bet seen, highest ever</span><b>' + (d.bestEv.max * 100).toFixed(1) + '%</b></div>' + [1, 2, 3, 5].map(k => '<div class="r"><span>Checks with a best bet of ' + k + '%+</span><b>' + Math.round(d.bestEv.atLeast[k] * 100) + '%</b></div>').join('') : '')
     + '<div class="r"><span>Checks made</span><b>' + d.scans.toLocaleString() + '</b></div>'
     + '<div class="r"><span>Too few live markets to compare</span><b>' + d.thin.toLocaleString() + '</b></div>'
