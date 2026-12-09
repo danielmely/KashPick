@@ -48,7 +48,7 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
   const closes = sample.map(x => x.meta.closeTs).filter(Boolean);
   if (!closes.length) return summarize([], stake);
   const t0 = startTs ?? Math.min(...closes) - CFG.maxCloseHours * H, t1 = endTs ?? Math.max(...closes);
-  const taken = new Set(), trades = [], diag = { scans: 0, thin: 0, noCandidate: 0, allTaken: 0, rejected: {} };
+  const taken = new Set(), trades = [], diag = { scans: 0, thin: 0, noCandidate: 0, allTaken: 0, rejected: {}, best: [] };
   withCfg({ minEv }, () => {
     for (let t = Math.ceil(t0 / (stepHours * H)) * stepHours * H; t <= t1; t += stepHours * H) {
       const mk = snapshotMarkets(sample, t);
@@ -56,7 +56,13 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
       if (mk.length < 2) { diag.thin++; continue; }
       const sc = scoreMarkets(mk, t);
       for (const [k, v] of Object.entries(sc.rejected)) diag.rejected[k] = (diag.rejected[k] || 0) + v;
-      if (!sc.top.length) { diag.noCandidate++; continue; }
+      if (!sc.top.length) { // near miss: what was the best bet at this moment if the minimum return were ignored?
+        diag.noCandidate++;
+        const nm = withCfg({ minEv: -1 }, () => scoreMarkets(mk, t)).pick;
+        if (nm) diag.best.push(nm.ev);
+        continue;
+      }
+      diag.best.push(sc.top[0].ev);
       // take the best bet we have not already taken and can settle; fall through to the runner-ups like the live app would
       let chosen = null;
       for (const pick of sc.top) {
@@ -90,6 +96,10 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
         cost: n * per, estProb: pair ? 1 : pick.estProb, ev: pick.ev, confidence: pick.confidence, won, pnl, soldEarly });
     }
   });
+  const b = diag.best.sort((x, y) => x - y), at = q => b.length ? b[Math.min(b.length - 1, Math.floor(q * b.length))] : null;
+  const share = x => b.length ? b.filter(v => v >= x).length / b.length : null;
+  diag.bestEv = { n: b.length, median: at(0.5), p90: at(0.9), max: b.length ? b[b.length - 1] : null, atLeast: { 1: share(0.01), 2: share(0.02), 3: share(0.03), 5: share(0.05) } };
+  delete diag.best;
   return { ...summarize(trades, stake), diag };
 }
 

@@ -40,6 +40,8 @@ test('runBacktest never peeks past the scan time and books each market once', ()
   const d = r.diag;
   assert.ok(d.scans > 0);
   assert.equal(d.scans, d.thin + d.noCandidate + d.allTaken + r.trades, 'every check is accounted for');
+  assert.ok(d.bestEv.n > 0 && d.bestEv.max >= d.bestEv.median, 'near misses are measured too');
+  assert.equal(d.best, undefined);
 });
 
 test('sell-at-target exit: sells when the bid reaches the gain, holds when it never does, off means settle', () => {
