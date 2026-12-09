@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchOpenMarkets, fetchMarketsByTickers, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
-import { scoreMarkets } from './scoring.js';
+import { scoreMarkets, CFG } from './scoring.js';
 import * as paper from './paper.js';
 import crypto from 'node:crypto';
 import * as vault from './vault.js';
@@ -155,6 +155,7 @@ async function runBacktestJob(p) {
     const data = await loadSample({ days: p.days, maxEvents: p.maxEvents, maxMarkets: Math.max(1500, p.maxEvents * 8), cacheFile: path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'backtest_cache.json'),
       pauseMs: Number(process.env.BACKTEST_PAUSE_MS ?? 350), onProgress: t => { bt.progress = t; } });
     bt.progress = 'Replaying…';
+    try { const { learned, ...c } = CFG; console.log('[backtest-debug] cfg', JSON.stringify({ ...c, learned: Boolean(learned) })); } catch {}
     const r = runBacktest(data.sample, { stake: p.stake, minEv: p.minEv, stepHours: 3, sellPct: p.sellPct });
     let learnCompare = null;
     if (p.learn) {
