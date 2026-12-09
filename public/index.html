@@ -225,6 +225,9 @@
   <div class="dim">Choose what counts as a best bet. These rules apply to the best bet and runner-ups on the home page, to auto-trading and to the backtest. Tighter rules mean fewer bets, and sometimes none.</div>
   <div class="dim" style="margin-top:10px">Minimum expected profit (%) &mdash; the model's estimated net return after fees</div>
   <input class="field" id="fEv" type="number" inputmode="decimal" min="0" max="50" step="0.5">
+  <div class="dim">Minimum chance to win (%)<span class="tip" onclick="this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></div>
+  <div class="dim" hidden>The model's estimated chance the bet wins. Raise it to avoid cheap longshots; 0 = no limit. Higher means safer bets with smaller payouts, and fewer of them.</div>
+  <input class="field" id="fProb" type="number" inputmode="numeric" min="0" max="95" step="5">
   <div class="dim">Minimum profit if it wins (%) &mdash; payout on what you pay, after fees (0 = no limit)</div>
   <input class="field" id="fWin" type="number" inputmode="decimal" min="0" max="500" step="5">
   <div class="dim">Minimum confidence (%) &mdash; 40 = price model only, 60 = also a ladder signal, 100 = locks</div>
@@ -688,9 +691,9 @@ $('tDisc').onclick = async () => {
 
 // ---- Best bet filters ----
 let fDirty = false;
-['fEv','fWin','fConf','fLo','fHi','fHrs','fSp','fVol','fPair','fLearn'].forEach(id => $(id).addEventListener('input', () => { fDirty = true; }));
+['fEv','fProb','fWin','fConf','fLo','fHi','fHrs','fSp','fVol','fPair','fLearn'].forEach(id => $(id).addEventListener('input', () => { fDirty = true; }));
 function paintFilters(f) {
-  $('fEv').value = f.minEvPct; $('fWin').value = f.minWinPct; $('fConf').value = f.minConfPct; $('fLo').value = f.minPriceC; $('fHi').value = f.maxPriceC;
+  $('fEv').value = f.minEvPct; $('fProb').value = f.minProbPct; $('fWin').value = f.minWinPct; $('fConf').value = f.minConfPct; $('fLo').value = f.minPriceC; $('fHi').value = f.maxPriceC;
   $('fHrs').value = f.maxHours; $('fSp').value = f.maxSpreadC; $('fVol').value = f.minVolume; $('fPair').checked = f.allowPairs; $('fLearn').checked = !!f.useLearned; fDirty = false;
 }
 async function loadFilters() { const j = await jsonOf(await fetch('/api/filters')); if (j.ok) paintFilters(j.settings); }
@@ -698,7 +701,7 @@ async function saveFilters(body) {
   const j = await jsonOf(await authFetch('/api/filters', { method: 'POST', body: JSON.stringify(body) }));
   if (j.ok) { paintFilters(j.settings); say('fMsg', 'Saved. The best bet now follows these rules.', 'pos'); await refresh(); } else say('fMsg', j.error || 'Could not save', 'neg');
 }
-$('fSave').onclick = () => saveFilters({ minEvPct: Number($('fEv').value), minWinPct: Number($('fWin').value), minConfPct: Number($('fConf').value), minPriceC: Number($('fLo').value), maxPriceC: Number($('fHi').value),
+$('fSave').onclick = () => saveFilters({ minEvPct: Number($('fEv').value), minProbPct: Number($('fProb').value), minWinPct: Number($('fWin').value), minConfPct: Number($('fConf').value), minPriceC: Number($('fLo').value), maxPriceC: Number($('fHi').value),
   maxHours: Number($('fHrs').value), maxSpreadC: Number($('fSp').value), minVolume: Number($('fVol').value), allowPairs: $('fPair').checked, useLearned: $('fLearn').checked });
 $('fReset').onclick = () => saveFilters({ reset: true });
 

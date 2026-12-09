@@ -6,11 +6,12 @@ import { CFG } from './scoring.js';
 
 const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'filters.json');
 
-export const DEFAULTS = { useLearned: false, minEvPct: 2, minWinPct: 0, minConfPct: 0, minPriceC: 3, maxPriceC: 97, maxHours: 48, maxSpreadC: 6, minVolume: 100, allowPairs: true };
+export const DEFAULTS = { useLearned: false, minEvPct: 2, minProbPct: 0, minWinPct: 0, minConfPct: 0, minPriceC: 3, maxPriceC: 97, maxHours: 48, maxSpreadC: 6, minVolume: 100, allowPairs: true };
 
 // key, min, max, label
 const FIELDS = [
   ['minEvPct', 0, 50, 'Minimum expected profit'],
+  ['minProbPct', 0, 95, 'Minimum chance to win'],
   ['minWinPct', 0, 500, 'Minimum profit if it wins'],
   ['minConfPct', 0, 100, 'Minimum confidence'],
   ['minPriceC', 1, 50, 'Lowest price'],
@@ -36,7 +37,7 @@ export function validate(inp, cur = DEFAULTS) {
 
 export function apply(f, cfg = CFG) {
   Object.assign(cfg, {
-    minEv: f.minEvPct / 100, minWinPct: f.minWinPct / 100, minConf: f.minConfPct / 100, minAsk: f.minPriceC / 100, maxAsk: f.maxPriceC / 100,
+    minEv: f.minEvPct / 100, minProb: f.minProbPct / 100, minWinPct: f.minWinPct / 100, minConf: f.minConfPct / 100, minAsk: f.minPriceC / 100, maxAsk: f.maxPriceC / 100,
     learned: f.useLearned ? loadModel() : null, maxCloseHours: f.maxHours, maxSpread: f.maxSpreadC / 100, minVolume24: f.minVolume, allowPairs: f.allowPairs,
   });
 }

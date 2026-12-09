@@ -33,6 +33,8 @@ test('filters change what the best bet can be', () => {
   assert.equal(withFilters({ minEvPct: 50 }, () => scoreMarkets(mk, NOW).pick), null, 'nothing clears 50%');
   const hi = withFilters({ minWinPct: 40 }, () => scoreMarkets(mk, NOW));
   for (const c of hi.top) { const cost = c.legs.reduce((a, l) => a + l.price + l.fee, 0); assert.ok((1 - cost) / cost >= 0.4 - 1e-9); }
+  const sure = withFilters({ minProbPct: 60 }, () => scoreMarkets(mk, NOW));
+  for (const c of sure.top) assert.ok(c.estProb >= 0.6 || c.type === 'pair', 'only bets with a high enough chance to win');
   const conf = withFilters({ minConfPct: 60 }, () => scoreMarkets(mk, NOW));
   for (const c of conf.top) assert.ok(c.confidence >= 0.6);
   const range = withFilters({ minPriceC: 20, maxPriceC: 80 }, () => scoreMarkets(mk, NOW));

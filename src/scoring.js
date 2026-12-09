@@ -19,6 +19,7 @@ export const CFG = {
   maxCloseHours: 48,
   kellyFraction: 0.25,
   maxStakeFrac: 0.05,
+  minProb: 0,           // minimum estimated chance the bet wins (0-1)
   minWinPct: 0,         // minimum profit if the bet wins, as a fraction of cost (0 = no limit)
   minConf: 0,           // minimum confidence (0-1)
   allowPairs: true,
@@ -145,6 +146,7 @@ export function scoreMarkets(markets, now = Date.now()) {
       const edge = q - cost;
       const ev = edge / cost;
       if (ev < CFG.minEv) continue;
+      if (q < CFG.minProb) continue;
       if (CFG.minWinPct && (1 - cost) / cost < CFG.minWinPct) continue;
       const kelly = edge / (1 - cost);
       const signals = [CFG.learned ? 'learned' : 'calibration'].concat(lad ? ['ladder'] : []);
