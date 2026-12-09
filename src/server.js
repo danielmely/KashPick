@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { fetchOpenMarkets, fetchMarketsByTickers, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
 import { scoreMarkets, CFG } from './scoring.js';
 import * as paper from './paper.js';
+import * as forward from './forward.js';
 import crypto from 'node:crypto';
 import * as vault from './vault.js';
 import * as tg from './telegram.js';
@@ -294,10 +295,11 @@ async function scan() {
     publish(scoreMarkets(withMomentum(markets, now), now), now);
     state.lastScanAt = now;
     const ledger = paper.autoLog(state.pick);
+    try { forward.record(state.pick); } catch (e) { console.error('forward log failed:', e.message); }
     await maybeAlert(state.pick);
     await autoEnter();
     await settleLiveOrders().catch(e => console.error('live settle failed:', e.message));
-    if (!MOCK) await paper.settleOpen(fetchMarket, ledger);
+    if (!MOCK) { await paper.settleOpen(fetchMarket, ledger); await forward.settle(fetchMarket).catch(e => console.error('forward settle failed:', e.message)); }
   } catch (e) {
     state.error = e.message;
     console.error('scan failed:', e.message);
@@ -322,6 +324,7 @@ async function quickCheck() {
     const now = Date.now();
     publish(scoreMarkets(withMomentum([...universe.values()], now), now), now);
     paper.autoLog(state.pick);
+    try { forward.record(state.pick); } catch (e) { console.error('forward log failed:', e.message); }
     await maybeAlert(state.pick);
     await autoEnter();
   } catch (e) {
@@ -482,6 +485,7 @@ http.createServer(async (req, res) => {
       return send(res, 200, { ok: true });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
+  if (url.pathname === '/api/forward' && req.method === 'GET') return send(res, 200, { ok: true, ...forward.stats() });
   if (url.pathname === '/api/filters' && req.method === 'GET') return send(res, 200, { ok: true, settings: filters.load(), defaults: filters.DEFAULTS });
   if (url.pathname === '/api/filters' && req.method === 'POST') {
     if (!authCheck(req, res, { required: true })) return;

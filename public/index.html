@@ -251,6 +251,7 @@
 </div>
 </section>
 <section class="page" data-page="paper" hidden>
+<div class="card" id="fwd"><div class="dim">Loading forward test…</div></div>
 <div class="card"><div class="stats" id="stats"></div></div>
 <h3 style="font-size:15px;margin:16px 0 8px" id="openPH" hidden>Open paper trades</h3>
 <div id="openP"></div>
@@ -543,6 +544,7 @@ async function refresh() {
     paintSel();
     syncPick();
     if (page === 'risk') loadLive();
+    loadForward();
     const p = s.paper;
     $('stats').innerHTML = `<div><b>${money(p.bankroll)}</b><span class="dim">bankroll</span></div>
       <div><b class="${p.pnl >= 0 ? 'pos' : 'neg'}">${money(p.pnl)}</b><span class="dim">P/L</span></div>
@@ -556,6 +558,24 @@ async function refresh() {
 
 
 let realOpen = [], realStats = null;
+async function loadForward() {
+  try {
+    const f = await (await fetch('/api/forward')).json();
+    if (!f.ok) return;
+    const grp = { ladder: 'Ladder mismatch', calibration: 'Calibration only', lock: 'Two-leg lock' };
+    const row = (name, a) => '<div class="r"><span>' + esc(name) + ' <span class="dim">(' + a.settled + ')</span></span><b class="' + (a.pnl >= 0 ? 'pos' : 'neg') + '">' + (a.roi == null ? '—' : pct(a.roi)) + '</b></div>';
+    const groups = Object.entries(f.byGroup).filter(([, a]) => a.settled).map(([k, a]) => row(grp[k] || k, a)).join('');
+    const edges = Object.entries(f.byEdge).filter(([, a]) => a.settled).map(([k, a]) => row('Shown edge ' + k, a)).join('');
+    $('fwd').innerHTML = '<b>Forward test<span class="tip" onclick="this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></b>'
+      + '<div class="dim" hidden style="margin:4px 0">Every new best bet is logged at the price shown with a flat $10 stake and settled when the market resolves. Nothing is spent. Judge the bot by this record, not the backtest.</div>'
+      + '<div class="stats" style="margin-top:8px"><div><b>' + f.logged + '</b><span class="dim">logged</span></div><div><b>' + f.settled + '</b><span class="dim">settled</span></div>'
+      + '<div><b>' + (f.winRate == null ? '—' : pct(f.winRate)) + '</b><span class="dim">win rate</span></div>'
+      + '<div><b class="' + (f.pnl >= 0 ? 'pos' : 'neg') + '">' + (f.roi == null ? '—' : pct(f.roi)) + '</b><span class="dim">return</span></div></div>'
+      + (f.expectedWinRate != null ? '<div class="dim" style="margin-top:6px">Bot expected ' + pct(f.expectedWinRate) + ' wins on single bets.</div>' : '')
+      + groups + edges
+      + '<div class="dim" style="margin-top:6px">' + (f.enough ? 'Enough settled bets to start trusting the numbers.' : 'Too early to trust: need ' + f.needed + ' settled bets, have ' + f.settled + '.') + '</div>';
+  } catch {}
+}
 async function loadOpenReal() {
   if (!getPass()) { realOpen = []; realStats = null; return; }
   try {
