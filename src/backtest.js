@@ -62,8 +62,9 @@ export function runBacktest(sample, { stepHours = 3, stake = 10, minEv = 0.02, s
       diag.marketsPassed = (diag.marketsPassed || 0) + Math.max(0, mk.length - Object.values(sc.rejected).reduce((a, v) => a + v, 0));
       if (!sc.top.length) { // near miss: what was the best bet at this moment if the minimum return were ignored?
         diag.noCandidate++;
-        const nm = withCfg({ minEv: -1 }, () => scoreMarkets(mk, t)).pick;
+        const nm = withCfg({ minEv: -1, minConf: 0, minWinPct: 0, minProb: 0 }, () => scoreMarkets(mk, t)).pick; // ignoring your filters: how good was the best bet at all?
         if (nm) diag.best.push(nm.ev);
+        if (withCfg({ minEv: -1 }, () => scoreMarkets(mk, t)).pick) diag.passFilters = (diag.passFilters || 0) + 1; // any bet that meets your confidence/win filters
         continue;
       }
       diag.best.push(sc.top[0].ev);
