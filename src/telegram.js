@@ -39,7 +39,7 @@ export const keyOf = pick => pick.legs.map(l => `${l.ticker}:${l.side}`).join('|
 export function formatAlert(pick, { appUrl = '' } = {}) {
   const legs = pick.legs.map(l => `${l.side.toUpperCase()} @ ${(l.price * 100).toFixed(0)}c — ${l.title} — ${l.subtitle}`).join('\n');
   return [
-    `🎯 KashPick: ${pick.type === 'pair' ? 'two-leg lock' : 'good bet'} (+${(pick.ev * 100).toFixed(1)}% net after fees)`,
+    `🎯 KashPick: ${pick.type === 'pair' ? (pick.legs.length > 2 ? `${pick.legs.length}-leg lock` : 'two-leg lock') : 'good bet'} (+${(pick.ev * 100).toFixed(1)}% net after fees)`,
     legs,
     pick.reason,
     appUrl ? `Open: ${appUrl}` : '',

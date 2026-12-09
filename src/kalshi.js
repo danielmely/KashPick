@@ -113,3 +113,22 @@ export async function fetchMarketsByTickers(tickers) {
   const data = await getJson('/markets', { tickers: tickers.slice(0, 100).join(','), limit: 100 }, 2);
   return (data.markets || []).map(m => normalizeMarket(m));
 }
+
+// Events where at most one market can resolve YES. Buying NO on every market of such an event pays at least (N-1) dollars.
+// Cached for 30 minutes; if the lookup fails the scanner simply skips set locks.
+let exclusiveCache = { at: 0, set: new Set() };
+export async function fetchExclusiveEvents(windowHours = 48) {
+  if (Date.now() - exclusiveCache.at < 30 * 60000) return exclusiveCache.set;
+  const set = new Set(), nowSec = Math.floor(Date.now() / 1000);
+  let cursor;
+  try {
+    for (let page = 0; page < 40; page++) {
+      const data = await getJson('/events', { status: 'open', limit: 200, cursor, min_close_ts: nowSec, max_close_ts: nowSec + windowHours * 3600 }, 2);
+      for (const e of data.events || []) if (e.mutually_exclusive && e.event_ticker) set.add(e.event_ticker);
+      cursor = data.cursor; if (!cursor) break;
+      await sleep(300);
+    }
+    exclusiveCache = { at: Date.now(), set };
+  } catch (e) { console.error('exclusive events lookup failed:', e.message); exclusiveCache = { at: Date.now() - 25 * 60000, set: exclusiveCache.set }; } // retry in ~5 min, keep the old list
+  return exclusiveCache.set;
+}

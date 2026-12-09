@@ -120,6 +120,27 @@ function arbCandidates(ladders, now) {
   return out;
 }
 
+// At most one market of a mutually exclusive event can resolve YES, so buying NO on all of them pays at least N-1 dollars.
+// Any subset still works (a missing market can only be the one YES, which the subset then misses).
+function setCandidates(markets, now) {
+  const byEvent = new Map();
+  for (const m of markets) if (m.mutuallyExclusive && m.eventTicker && eligible(m, now)) { if (!byEvent.has(m.eventTicker)) byEvent.set(m.eventTicker, []); byEvent.get(m.eventTicker).push(m); }
+  const out = [];
+  for (const group of byEvent.values()) {
+    const legs = group.map(m => legOf(m, 'no')).filter(l => l.price >= 0.01 && l.price <= 0.99 && 1 - l.price - l.fee > 0); // each leg must add more payout ($1) than it costs
+    if (legs.length < 3) continue; // two-market events are covered by the ladder pairs
+    const cost = legs.reduce((a, l) => a + l.price + l.fee, 0), payout = legs.length - 1;
+    const ev = (payout - cost) / cost;
+    if (ev < CFG.minEv) continue;
+    out.push({
+      type: 'pair', payout, legs, estProb: 1, mid: null, ev, confidence: 1, score: ev, stakeFrac: CFG.maxStakeFrac,
+      closeTs: Math.min(...group.map(m => m.closeTs)), signals: ['set-lock'],
+      reason: `${legs.length}-leg lock: only one of these can win, so buying NO on all ${legs.length} pays at least $${payout} for $${cost.toFixed(2)} all-in (fees included).`,
+    });
+  }
+  return out;
+}
+
 export function scoreMarkets(markets, now = Date.now()) {
   const rejected = {};
   const ok = markets.filter(m => {
@@ -129,7 +150,7 @@ export function scoreMarkets(markets, now = Date.now()) {
   });
   const ladders = buildLadders(markets);
   const shifts = ladderShifts(ladders, now);
-  const cands = CFG.allowPairs ? [...arbCandidates(ladders, now)] : [];
+  const cands = CFG.allowPairs ? [...arbCandidates(ladders, now), ...setCandidates(markets, now)] : [];
 
   for (const m of ok) {
     const md = mid(m);

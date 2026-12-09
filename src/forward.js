@@ -15,7 +15,7 @@ export function load(file = FILE) {
 function save(l, file = FILE) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(l)); }
 
 const keyOf = legs => legs.map(l => `${l.ticker}:${l.side}`).sort().join('|');
-export const groupOf = pick => pick.type === 'pair' ? 'lock' : (pick.signals || []).includes('ladder') ? 'ladder' : 'calibration';
+export const groupOf = pick => pick.type === 'pair' ? ((pick.signals || []).includes('set-lock') ? 'set' : 'lock') : (pick.signals || []).includes('ladder') ? 'ladder' : 'calibration';
 
 export function record(pick, now = Date.now(), { file = FILE, stake = STAKE } = {}) {
   if (!pick || !pick.legs?.length) return null;

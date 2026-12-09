@@ -2,7 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchOpenMarkets, fetchMarketsByTickers, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
+import { fetchOpenMarkets, fetchExclusiveEvents, fetchMarketsByTickers, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
 import { scoreMarkets, CFG } from './scoring.js';
 import * as paper from './paper.js';
 import * as forward from './forward.js';
@@ -27,7 +27,11 @@ filters.apply(filters.load());
 const state = { lastCheckAt: null, lastScanAt: null, scanned: 0, eligible: 0, rejected: {}, pick: null, top: [], error: null };
 
 async function loadMarkets() {
-  if (!MOCK) return fetchOpenMarkets();
+  if (!MOCK) {
+    const [markets, excl] = await Promise.all([fetchOpenMarkets(), fetchExclusiveEvents().catch(() => new Set())]);
+    for (const m of markets) if (excl.has(m.eventTicker)) m.mutuallyExclusive = true;
+    return markets;
+  }
   const fx = JSON.parse(fs.readFileSync(process.env.MOCK_FIXTURE || path.join(__dir, '..', 'test', 'fixtures.json'), 'utf8'));
   const base = Date.now();
   return fx.markets.map(m => ({ ...m, closeTs: base + m.closeInMin * 60000 }));

@@ -288,7 +288,7 @@ function candHtml(p, best) {
   return `<div class="card tap ${best ? 'pick' : ''} ${chosen ? 'sel' : ''}" data-key="${esc(k)}" data-best="${best ? 1 : 0}" role="button" tabindex="0">
     ${best ? '<span class="tag">Best bet right now</span>' : '<span class="tag">Runner-up · tap to bet on this</span>'}
     ${chosen && !best ? '<span class="tag" style="color:var(--good);margin-left:8px">Selected</span>' : ''}
-    <div class="big">${p.type === 'pair' ? 'Two-leg lock' : 'Single bet'} · ${pct(p.ev)} net return</div>
+    <div class="big">${p.type === 'pair' ? (p.legs.length > 2 ? p.legs.length + '-leg lock' : 'Two-leg lock') : 'Single bet'} · ${pct(p.ev)} net return</div>
     ${p.legs.map(legHtml).join('')}
     <div class="dim" style="margin-top:8px">${esc(p.reason)}</div>
     <div class="dim">Suggested stake: ${(p.stakeFrac * 100).toFixed(1)}% of bankroll · confidence ${(p.confidence * 100).toFixed(0)}%</div>
@@ -326,7 +326,7 @@ function updatePreview() {
   else if (amt > cash + 1e-9) { text = 'Only ' + money(cash) + ' paper cash available'; ok = false; }
   else if (n < 1) { text = 'Need at least ' + money(per) + ' for one contract'; ok = false; }
   else {
-    const cost = n * per, win = n - cost;
+    const cost = n * per, win = n * (cur.payout || 1) - cost;
     text = cur.type === 'pair'
       ? n + ' contracts · cost ' + money(cost) + ' · locks at least +' + money(win)
       : n + ' contracts · cost ' + money(cost) + ' · win +' + money(win) + ' / lose -' + money(cost);
@@ -483,7 +483,7 @@ $('bRun').onclick = async () => {
 function paintSel() {
   const el = $('selInfo');
   if (!cur) { el.innerHTML = ''; return; }
-  el.innerHTML = '<div class="row"><div><b>' + (selKey ? 'Your selection' : 'Best bet') + '</b> · ' + (cur.type === 'pair' ? 'Two-leg lock' : esc(cur.legs[0].side.toUpperCase()) + ' @ ' + c(cur.legs[0].price)) + '</div>'
+  el.innerHTML = '<div class="row"><div><b>' + (selKey ? 'Your selection' : 'Best bet') + '</b> · ' + (cur.type === 'pair' ? (cur.legs.length > 2 ? cur.legs.length + '-leg lock' : 'Two-leg lock') : esc(cur.legs[0].side.toUpperCase()) + ' @ ' + c(cur.legs[0].price)) + '</div>'
     + (selKey ? '<button class="btn2" id="selBack">Best bet</button>' : '') + '</div><div class="dim">' + esc(cur.legs[0].title) + ' — ' + esc(cur.legs[0].subtitle) + '</div>';
   const b = $('selBack'); if (b) b.onclick = () => { selKey = null; $('msg').textContent = ''; refresh(); };
 }
@@ -562,7 +562,7 @@ async function loadForward() {
   try {
     const f = await (await fetch('/api/forward')).json();
     if (!f.ok) return;
-    const grp = { ladder: 'Ladder mismatch', calibration: 'Calibration only', lock: 'Two-leg lock' };
+    const grp = { ladder: 'Ladder mismatch', calibration: 'Calibration only', lock: 'Two-leg lock', set: 'Multi-leg lock' };
     const row = (name, a) => '<div class="r"><span>' + esc(name) + ' <span class="dim">(' + a.settled + ')</span></span><b class="' + (a.pnl >= 0 ? 'pos' : 'neg') + '">' + (a.roi == null ? '—' : pct(a.roi)) + '</b></div>';
     const groups = Object.entries(f.byGroup).filter(([, a]) => a.settled).map(([k, a]) => row(grp[k] || k, a)).join('');
     const edges = Object.entries(f.byEdge).filter(([, a]) => a.settled).map(([k, a]) => row('Shown edge ' + k, a)).join('');

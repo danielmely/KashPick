@@ -120,3 +120,18 @@ test('Take Trade: honors the chosen amount, blocks duplicates and overspend', as
   assert.equal(paper.takeTrade(r.pick, 25, NOW, l).ok, false);           // already held
   assert.ok(Math.abs(paper.cash(l) - (1000 - out.cost)) < 1e-9);
 });
+
+test('multi-outcome set lock: NO on every market of an exclusive event pays at least N-1', async () => {
+  const { scoreMarkets } = await import('../src/scoring.js');
+  const now = Date.now(), mk = (i, bid) => ({ ticker: `S${i}`, eventTicker: 'EV', title: 'Winner', subtitle: `P${i}`, closeTs: now + 6 * 3600e3,
+    yesBid: bid, yesAsk: bid + 0.02, noBid: 1 - bid - 0.02, noAsk: 1 - bid, vol24: 500, oi: 900, mutuallyExclusive: true });
+  const r = scoreMarkets([mk(1, 0.3), mk(2, 0.3), mk(3, 0.3), mk(4, 0.25)], now);
+  const set = r.top.find(c => c.signals.includes('set-lock'));
+  assert.ok(set, 'set lock found');
+  assert.equal(set.legs.length, 4);
+  assert.equal(set.payout, 3);
+  assert.ok(set.ev > 0.02 && set.legs.every(l => l.side === 'no'));
+  // not exclusive, or priced fairly: no lock
+  assert.ok(!scoreMarkets([mk(1, 0.3), mk(2, 0.3), mk(3, 0.3), mk(4, 0.25)].map(m => ({ ...m, mutuallyExclusive: false })), now).top.some(c => c.signals.includes('set-lock')));
+  assert.ok(!scoreMarkets([mk(1, 0.25), mk(2, 0.25), mk(3, 0.25), mk(4, 0.2)], now).top.some(c => c.signals.includes('set-lock')));
+});
