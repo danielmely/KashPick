@@ -467,3 +467,15 @@ test('account-wide: outside bets are adopted once, counted in risk, closed when 
   const off = { settings: { ...live.DEFAULTS, accountWide: false }, orders: [], notified: {} };
   assert.deepEqual(live.adoptPositions(off, pos), { added: 0, closed: 0 });
 });
+
+test('BETTING_OFF kill switch forces real orders and auto-trading off', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kill-')); const prevDir = process.env.DATA_DIR;
+  process.env.DATA_DIR = dir;
+  try {
+    const l = live.load(); l.settings.enabled = true; l.settings.autoTrade = true; live.save(l);
+    assert.equal(live.load().settings.enabled, true);
+    process.env.BETTING_OFF = '1';
+    const k = live.load();
+    assert.equal(k.settings.enabled, false); assert.equal(k.settings.autoTrade, false);
+  } finally { delete process.env.BETTING_OFF; process.env.DATA_DIR = prevDir; }
+});

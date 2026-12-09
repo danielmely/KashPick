@@ -10,7 +10,10 @@ const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'd
 export function load() {
   let j = {};
   try { j = JSON.parse(fs.readFileSync(FILE(), 'utf8')); } catch { /* first run */ }
-  return { settings: { ...DEFAULTS, ...(j.settings || {}) }, orders: j.orders || [], notified: j.notified || {}, pausedReason: j.pausedReason || null, streakResetAt: j.streakResetAt || 0 };
+  const settings = { ...DEFAULTS, ...(j.settings || {}) };
+  // Server-side kill switch: with BETTING_OFF set, no new real bets can be placed by hand or automatically. Selling still works.
+  if (/^(1|true|yes|on)$/i.test(process.env.BETTING_OFF || '')) { settings.enabled = false; settings.autoTrade = false; }
+  return { settings, orders: j.orders || [], notified: j.notified || {}, pausedReason: j.pausedReason || null, streakResetAt: j.streakResetAt || 0 };
 }
 export function save(l) {
   fs.mkdirSync(path.dirname(FILE()), { recursive: true });
