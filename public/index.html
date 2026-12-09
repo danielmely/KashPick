@@ -155,6 +155,7 @@
 <section class="page" data-page="conn" hidden>
 <div class="card" id="kPanel">
   <div id="passBox">
+    <div class="dim" id="passNote" hidden style="margin-bottom:8px"></div>
     <div class="dim">App passcode</div>
     <input class="field" id="kPass" type="password" autocomplete="off" placeholder="Passcode set on your server">
   </div>
@@ -492,6 +493,7 @@ async function refresh() {
     if (s.kalshi && !$('kPanel').dataset.init) {
       $('kPanel').dataset.init = 1;
       showPassBox(!getPass());
+      { const n = $('passNote'), on = [s.kalshi.connected && 'Kalshi', s.telegram.configured && 'Telegram'].filter(Boolean); n.hidden = getPass() || !on.length; n.textContent = on.join(' and ') + (on.length > 1 ? ' are' : ' is') + ' still connected and running on the server. This browser just forgot the passcode; enter it below to manage them here.'; }
       showK(s.kalshi.connected && Boolean(getPass())); showT(s.telegram.configured && Boolean(getPass()));
       if (getPass() && (s.kalshi.connected || s.telegram.configured)) loadStatus();
     }
