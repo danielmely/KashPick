@@ -479,3 +479,97 @@ test('BETTING_OFF kill switch forces real orders and auto-trading off', () => {
     assert.equal(k.settings.enabled, false); assert.equal(k.settings.autoTrade, false);
   } finally { delete process.env.BETTING_OFF; process.env.DATA_DIR = prevDir; }
 });
+
+// ---- resting entry orders and sell targets ----
+const SS = (o = {}) => ({ ...live.DEFAULTS, enabled: true, ...o });
+const planR = (over = {}) => live.planOrder({ pick: pick(), amount: 5, quote: quote({ yesBid: 0.40, yesAsk: 0.44, noBid: 0.56, ...over.quote }), settings: SS({ entryMode: 'resting', restMins: 15, ...over.settings }), spent: 0, balance: 100, now: NOW });
+
+test('resting entry: limit is one cent above the bid, never through the ask, with an expiry', () => {
+  const r = planR();
+  assert.equal(r.ok, true);
+  assert.equal(r.order.limitCents, 41);
+  assert.equal(r.order.resting, true);
+  assert.equal(r.order.expiresAt, NOW + 15 * 60000);
+  const tight = planR({ quote: { yesBid: 0.43, yesAsk: 0.44 } }); // 1c spread: rest at the bid
+  assert.equal(tight.order.limitCents, 43);
+  const body = live.orderBody({ ...r.order }, 'cid');
+  assert.equal(body.time_in_force, 'good_till_canceled');
+  assert.equal(body.post_only, true);
+  assert.equal(body.expiration_time, r.order.expiresAtSec);
+  assert.equal(body.price, '0.41');
+});
+
+test('resting entry: NO side rests off the no bid; instant orders stay immediate-or-cancel', () => {
+  const r = live.planOrder({ pick: pick({ estProb: 0.7, legs: [{ ticker: 'T1', side: 'no', price: 0.57, fee: 0.017, title: 't', subtitle: 's' }] }), amount: 5, quote: quote({ yesBid: 0.40, yesAsk: 0.44, noBid: 0.56, noAsk: 0.57 }), settings: SS({ entryMode: 'resting' }), spent: 0, balance: 100, now: NOW });
+  assert.equal(r.order.limitCents, 57 - 1); // no bid 56c + 1c = 57c, but the ask is 57c, so it rests at 56c (one under the ask)
+  const i = live.planOrder({ pick: pick(), amount: 5, quote: quote({ yesBid: 0.40 }), settings: SS(), spent: 0, balance: 100, now: NOW });
+  assert.equal(live.orderBody(i.order, 'c').time_in_force, 'immediate_or_cancel');
+  assert.equal(i.order.resting, undefined);
+});
+
+test('resting entry: expiry is cut short so the order is gone before the market closes', () => {
+  const r = planR({ quote: { closeTs: NOW + 12 * 60000 } });
+  assert.equal(r.order.expiresAt, NOW + 7 * 60000);
+});
+
+test('resting order response is recorded as resting, with the notional reserved', () => {
+  const o = { resting: true, count: 10, notional: 4.5, side: 'yes' };
+  assert.deepEqual(live.summarizeResponse({ order_id: 'abc', fill_count: '0.00', remaining_count: '10.00' }, o), { status: 'resting', fills: 0, spend: 4.5, orderId: 'abc' });
+});
+
+test('restingUpdate reads fills from positions, then finalizes at expiry', () => {
+  const o = { id: 'r1', ticker: 'T1', side: 'yes', count: 10, limitCents: 41, status: 'resting', fills: 0, spend: 4.5, notional: 4.5, baseHeld: 2, baseExposure: 0.8, expiresAt: NOW + 60000 };
+  const l = { orders: [o], settings: SS() };
+  assert.deepEqual(live.restingUpdate(l, [{ ticker: 'T1', side: 'yes', contracts: 6, exposure: 2.4 }], NOW), []);
+  assert.equal(o.fills, 4); assert.equal(o.status, 'resting');
+  assert.ok(o.spend > 1.6 && o.spend < 2.0);
+  const due = live.restingUpdate(l, [{ ticker: 'T1', side: 'yes', contracts: 6, exposure: 2.4 }], NOW + 61000);
+  assert.equal(due.length, 1);
+  live.restingUpdate(l, [{ ticker: 'T1', side: 'yes', contracts: 6, exposure: 2.4 }], NOW + 61000, { finalize: true });
+  assert.equal(o.status, 'partial');
+  const z = { id: 'r2', ticker: 'T2', side: 'yes', count: 5, limitCents: 30, status: 'resting', fills: 0, spend: 1.6, notional: 1.6, baseHeld: 0, expiresAt: NOW - 1 };
+  live.restingUpdate({ orders: [z] }, [], NOW, { finalize: true });
+  assert.equal(z.status, 'unfilled'); assert.equal(z.spend, 0);
+  const f = { id: 'r3', ticker: 'T3', side: 'no', count: 3, limitCents: 50, status: 'resting', fills: 0, spend: 1.5, notional: 1.5, baseHeld: 0, expiresAt: NOW + 9e5 };
+  live.restingUpdate({ orders: [f] }, [{ ticker: 'T3', side: 'no', contracts: 3, exposure: 1.5 }], NOW);
+  assert.equal(f.status, 'filled');
+});
+
+test('resting orders count as open so limits and the tracked-holdings math see them', () => {
+  assert.equal(live.isOpen({ status: 'resting' }), true);
+});
+
+test('sell targets: half at 75% of the way to 99c, the rest at 99c or held', () => {
+  const o = { id: 'x', ticker: 'T1', side: 'yes', fills: 10, spend: 4, status: 'filled' }; // cost 40c/contract; 75% => bid 40 + .75*59 = 84.25c
+  const st = (over = {}) => SS({ targetsOn: true, targetFinal: 'sell', ...over });
+  assert.equal(live.targetAction(o, { yesBid: 0.80 }, st()), null);
+  assert.deepEqual(live.targetAction(o, { yesBid: 0.85 }, st()), { step: 't1', sell: 5 });
+  assert.equal(live.targetAction(o, { yesBid: 0.85 }, SS({ targetsOn: false })), null);
+  const half = { ...o, fills: 5, spend: 2, t1Done: true };
+  assert.equal(live.targetAction(half, { yesBid: 0.95 }, st()), null);
+  assert.deepEqual(live.targetAction(half, { yesBid: 0.99 }, st()), { step: 't2', sell: 5 });
+  assert.equal(live.targetAction(half, { yesBid: 0.99 }, st({ targetFinal: 'hold' })), null);
+  assert.deepEqual(live.targetAction({ ...o, fills: 1, spend: 0.4 }, { yesBid: 0.9 }, st()), { step: 't1', sell: 1 }); // a single contract is sold whole
+  assert.equal(live.targetAction({ ...o, status: 'resting' }, { yesBid: 0.9 }, st()), null);
+  assert.deepEqual(live.targetAction({ ...o, side: 'no' }, { noBid: 0.9, yesBid: 0.1 }, st()), { step: 't1', sell: 5 });
+});
+
+test('partial sell: cashOutBody sells only the asked count, and the rest stays open', () => {
+  const o = { id: 'x', ticker: 'T1', side: 'yes', fills: 10, spend: 4, status: 'filled' };
+  const b = live.cashOutBody(o, { yesBid: 0.85, noBid: 0.15 }, 'c', 5);
+  assert.equal(b.count, '5.00'); assert.equal(b.reduce_only, true);
+  const l = { orders: [o] };
+  const r = live.applyCashOut(l, o, { fill_count: '5.00', average_fill_price: '0.85', average_fee_paid: '0.009' });
+  assert.equal(r.status, 'partial');
+  assert.equal(o.fills, 5);
+  assert.equal(l.orders.length, 2);
+});
+
+test('settings validation for entry type, resting time and targets', () => {
+  const cur = { ...live.DEFAULTS };
+  assert.equal(live.validateSettings({ entryMode: 'resting', restMins: 20, targetsOn: true, targetFinal: 'hold' }, cur).settings.targetFinal, 'hold');
+  assert.ok(live.validateSettings({ entryMode: 'bogus' }, cur).error);
+  assert.ok(live.validateSettings({ restMins: 1 }, cur).error);
+  assert.ok(live.validateSettings({ restMins: 61 }, cur).error);
+  assert.ok(live.validateSettings({ targetFinal: 'x' }, cur).error);
+});

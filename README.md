@@ -41,3 +41,8 @@ The "Best bet filters" page sets what counts as a best bet: minimum expected pro
 ## Multi-leg locks
 
 When an event allows only one winner, buying NO on every market in it pays at least N-1 dollars. If that costs less after fees, the scanner shows it as an "N-leg lock" (paper only, never placed as a real order, since a partial fill would leave a plain bet). The forward test tracks these as "Multi-leg lock".
+
+## Resting entries and sell targets (Risk page, admin)
+
+- **Entry type:** Instant (default) buys at the ask. Resting posts a post-only limit order one cent above the best bid, with an expiry (2-60 min, always before the market closes). Fills are read from your Kalshi positions every 15 seconds; at expiry the rest is cancelled and the order is closed out as filled, partly filled or unfilled. A resting order counts toward the limits while it waits.
+- **Sell targets:** when on, half of a position is sold once the best bid is 75% of the way from your cost to 99c; the rest is sold at 99c or held to settle (your choice). A single contract is sold whole. It replaces the single auto cash-out; stop-loss still applies.

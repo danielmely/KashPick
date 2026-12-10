@@ -148,6 +148,16 @@
   <input class="field" id="lAutoEv" type="number" inputmode="decimal" min="1" max="50" step="1">
   <div class="dim">Only bet when confidence is at least (%)</div>
   <input class="field" id="lAutoConf" type="number" inputmode="numeric" min="30" max="100" step="1">
+  <div class="dim" style="margin-top:12px"><b>Admin: entry and sell targets</b></div>
+  <div class="dim" style="margin-top:6px">Entry type<span class="tip" onclick="this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></div>
+  <div class="dim" hidden style="margin-bottom:6px">Instant buys right away at the ask. Resting waits one cent above the best bid and usually pays a lower fee, but may not fill. Whatever has not filled is cancelled after the time below, and fills are read from your Kalshi positions.</div>
+  <div class="chips" id="lEntry" style="margin-top:6px"><button class="chip" data-v="ioc">Instant</button><button class="chip" data-v="resting">Resting</button></div>
+  <div class="dim" style="margin-top:8px">Resting time (minutes, 2&ndash;60)</div>
+  <input class="field" id="lRest" type="number" inputmode="numeric" min="2" max="60" step="1">
+  <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="lTgt"> Sell targets<span class="tip" onclick="this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></label>
+  <div class="dim" hidden style="margin-bottom:6px">Sells half when the bid reaches 75% of the way from your cost to 99c (the most a bet can sell for). A single contract is sold whole. Then the rest either sells at 99c or is held to settle. Replaces the single auto cash-out above; stop-loss still applies. Checked every 5 seconds, selling at the best bid.</div>
+  <div class="dim">After the first sale</div>
+  <div class="chips" id="lFinal" style="margin-top:6px"><button class="chip" data-v="sell">Sell rest at max</button><button class="chip" data-v="hold">Hold to settle</button></div>
   <button class="btn2" id="lSave">Save</button>
   <div id="lOrders"></div>
   <div class="dim" id="lMsg" style="margin-top:8px"></div>
@@ -587,8 +597,11 @@ async function loadOpenReal() {
 }
 
 
-let cashPct = 0, stopPct = 0, lDirty = false;
-['lOn', 'lAcct', 'lAuto', 'lAutoAmt', 'lAutoEv', 'lAutoConf', 'lPer', 'lDay', 'lLoss', 'lOpen', 'lPct', 'lStreak', 'lOpenN'].forEach(id => $(id).addEventListener('input', () => { lDirty = true; }));
+let cashPct = 0, stopPct = 0, lDirty = false, entryMode = 'ioc', finalMode = 'sell';
+function paintChips(sel, v) { document.querySelectorAll(sel + ' .chip').forEach(b => { const on = b.dataset.v === v; b.style.borderColor = on ? 'var(--acc)' : ''; b.style.fontWeight = on ? '800' : ''; }); }
+document.querySelectorAll('#lEntry .chip').forEach(b => b.onclick = () => { entryMode = b.dataset.v; lDirty = true; paintChips('#lEntry', entryMode); });
+document.querySelectorAll('#lFinal .chip').forEach(b => b.onclick = () => { finalMode = b.dataset.v; lDirty = true; paintChips('#lFinal', finalMode); });
+['lOn', 'lAcct', 'lTgt', 'lRest', 'lAuto', 'lAutoAmt', 'lAutoEv', 'lAutoConf', 'lPer', 'lDay', 'lLoss', 'lOpen', 'lPct', 'lStreak', 'lOpenN'].forEach(id => $(id).addEventListener('input', () => { lDirty = true; }));
 function paintCash() { document.querySelectorAll('#lCash .chip').forEach(b => { const on = Number(b.dataset.v) === cashPct; b.style.borderColor = on ? 'var(--acc)' : ''; b.style.fontWeight = on ? '800' : ''; }); }
 document.querySelectorAll('#lCash .chip').forEach(b => b.onclick = () => { cashPct = Number(b.dataset.v); lDirty = true; paintCash(); });
 function paintStop() { document.querySelectorAll('#lStop .chip').forEach(b => { const on = Number(b.dataset.v) === stopPct; b.style.borderColor = on ? 'var(--acc)' : ''; b.style.fontWeight = on ? '800' : ''; }); }
@@ -731,10 +744,11 @@ $('fReset').onclick = () => saveFilters({ reset: true });
 // ---- Real orders ----
 function paintLive(j) {
   paintFit(j.fit);
-  const st = j.settings, r = j.risk;
+  const st = j.settings, r = j.risk; window.lastLive = st;
   if (!lDirty) { // the page refreshes every few seconds: never overwrite what you are in the middle of editing
     $('lOn').checked = st.enabled; $('lPer').value = st.perTrade; $('lDay').value = st.daily;
     $('lLoss').value = st.maxDailyLoss; $('lOpen').value = st.maxOpen; $('lPct').value = st.maxPctBalance; $('lStreak').value = st.streakLimit; $('lOpenN').value = st.maxOpenBets; cashPct = st.cashOutPct || 0; paintCash(); stopPct = st.stopLossPct || 0; paintStop();
+    entryMode = st.entryMode || 'ioc'; finalMode = st.targetFinal || 'sell'; paintChips('#lEntry', entryMode); paintChips('#lFinal', finalMode); $('lRest').value = st.restMins ?? 15; $('lTgt').checked = !!st.targetsOn;
     $('lAcct').checked = st.accountWide !== false; $('lAuto').checked = !!st.autoTrade; $('lAutoAmt').value = st.autoAmount; $('lAutoEv').value = st.autoMinEvPct; $('lAutoConf').value = st.autoMinConf;
   }
   const signed = x => (x < 0 ? '-' : '+') + money(Math.abs(x));
@@ -757,7 +771,7 @@ function paintLive(j) {
 async function loadLive() { const j = await jsonOf(await authFetch('/api/live/status' + (selKey ? '?key=' + encodeURIComponent(selKey) : ''))); if (j.ok) paintLive(j); }
 $('autoOff').onclick = async () => { const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ autoTrade: false }) })); if (j.ok) { lDirty = false; await refresh(); } };
 $('lSave').onclick = async () => {
-  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value), maxOpenBets: Number($('lOpenN').value), cashOutPct: cashPct, stopLossPct: stopPct, accountWide: $('lAcct').checked, autoTrade: $('lAuto').checked, autoAmount: Number($('lAutoAmt').value), autoMinEvPct: Number($('lAutoEv').value), autoMinConf: Number($('lAutoConf').value) }) }));
+  const j = await jsonOf(await authFetch('/api/live/settings', { method: 'POST', body: JSON.stringify({ enabled: $('lOn').checked, perTrade: Number($('lPer').value), daily: Number($('lDay').value), maxDailyLoss: Number($('lLoss').value), maxOpen: Number($('lOpen').value), maxPctBalance: Number($('lPct').value), streakLimit: Number($('lStreak').value), maxOpenBets: Number($('lOpenN').value), cashOutPct: cashPct, stopLossPct: stopPct, accountWide: $('lAcct').checked, entryMode, restMins: Number($('lRest').value), targetsOn: $('lTgt').checked, targetFinal: finalMode, autoTrade: $('lAuto').checked, autoAmount: Number($('lAutoAmt').value), autoMinEvPct: Number($('lAutoEv').value), autoMinConf: Number($('lAutoConf').value) }) }));
   if (j.ok) lDirty = false;
   say('lMsg', j.ok ? (j.settings.enabled ? 'Saved. Real orders are ON.' : 'Saved. Real orders are off.') : (j.error || 'Could not save'), j.ok ? 'pos' : 'neg');
   await loadLive(); if (j.ok) await refresh();
@@ -768,7 +782,8 @@ $('realBtn').onclick = () => {
   if (amt < 1 || n < 1) { $('msg').textContent = 'Enter a valid amount first'; return; }
   $('mBody').innerHTML = '<div class="mrow"><span class="side ' + esc(l.side) + '">' + esc(l.side.toUpperCase()) + '</span> at up to ' + Math.round(l.price * 100) + 'c each</div>'
     + '<div class="mrow dim">' + esc(l.title) + ' — ' + esc(l.subtitle) + '</div>'
-    + '<div class="mrow">About <b>' + n + ' contracts</b>, up to <b>' + money(n * per) + '</b> including fees</div>';
+    + '<div class="mrow">About <b>' + n + ' contracts</b>, up to <b>' + money(n * per) + '</b> including fees</div>'
+    + (window.lastLive && window.lastLive.entryMode === 'resting' ? '<div class="mrow dim">Resting order: waits next to the best bid for up to ' + window.lastLive.restMins + ' min and may not fill.</div>' : '');
   $('mGo').disabled = false; $('modal').hidden = false;
 };
 $('mCancel').onclick = () => { $('modal').hidden = true; };

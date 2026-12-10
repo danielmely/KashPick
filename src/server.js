@@ -9,7 +9,7 @@ import * as forward from './forward.js';
 import crypto from 'node:crypto';
 import * as vault from './vault.js';
 import * as tg from './telegram.js';
-import { parsePrivateKey, getBalance, authedPost, authedGet } from './kalshiAuth.js';
+import { parsePrivateKey, getBalance, authedPost, authedGet, authedRequest } from './kalshiAuth.js';
 import * as live from './live.js';
 import * as filters from './filters.js';
 import { loadSample, runBacktest, compareLearned } from './backtest.js';
@@ -98,12 +98,17 @@ async function placeRealOrder(cand, amount, { auto = false } = {}) {
     try { bal = await getBalance(creds.keyId, key); balCache = { at: Date.now(), b: bal }; } catch { return { code: 502, body: { ok: false, error: 'Could not read your Kalshi balance. Nothing was ordered.' } }; }
 
     const ledger = live.load();
+    if (ledger.settings.entryMode === 'resting') { // fills of a resting order are read from positions, so note what is held now
+      await syncAccount(true);
+      if (!live.accountFresh()) return { code: 502, body: { ok: false, error: 'Could not read your Kalshi positions. Nothing was ordered.' } };
+    }
     const plan = live.planOrder({ pick: cand, amount, quote, settings: ledger.settings, spent: live.spentToday(ledger), balance: bal.balance, risk: live.riskStatus(ledger) });
     if (!plan.ok) return { code: 400, body: { ok: false, error: plan.error } };
 
     // Write the intent to disk BEFORE calling Kalshi, so a crash can never lose track of an order. Spend is the full amount until we know better.
     const clientOrderId = crypto.randomUUID();
     const rec = { id: clientOrderId, ts: Date.now(), ...plan.order, auto, closeTs: quote.closeTs, label: `${cand.legs[0].title} — ${cand.legs[0].subtitle}`.slice(0, 160), status: 'pending', spend: plan.order.notional };
+    if (plan.order.resting) { const h = live.heldOf(live.accountPositions(), plan.order.ticker, plan.order.side); rec.baseHeld = h.contracts; rec.baseExposure = h.exposure; }
     ledger.orders.push(rec); live.save(ledger);
     try {
       Object.assign(rec, live.summarizeResponse(await authedPost(creds.keyId, key, ORDER_PATH, live.orderBody(plan.order, clientOrderId)), plan.order));
@@ -112,7 +117,7 @@ async function placeRealOrder(cand, amount, { auto = false } = {}) {
       else { rec.status = 'unknown'; rec.error = e.message || 'no response'; } // may have gone through: keep it counted
     }
     live.save(ledger);
-    const summary = { count: rec.count, limitCents: rec.limitCents, fills: rec.fills ?? null, spend: rec.spend, label: rec.label, side: rec.side };
+    const summary = { count: rec.count, limitCents: rec.limitCents, fills: rec.fills ?? null, spend: rec.spend, label: rec.label, side: rec.side, resting: rec.status === 'resting', expiresAt: rec.expiresAt || null };
     if (rec.status === 'rejected') return { code: 400, body: { ok: false, error: `Kalshi rejected the order (${rec.error}). Nothing was spent.` } };
     if (rec.status === 'unknown') return { code: 502, body: { ok: false, unknown: true, error: `Could not confirm the order (${rec.error}). Check Kalshi before trying again; it is counted against today's limit.` } };
     return { code: 200, body: { ok: true, status: rec.status, ...summary } };
@@ -140,7 +145,7 @@ async function autoEnter() {
     const r = await placeRealOrder(cand, amount, { auto: true });
     const c = tgCreds(), leg = cand.legs[0];
     if (r.body.ok) {
-      if (c) tg.sendMessage(c.token, c.chatId, r.body.fills === 0 ? `🤖 Auto-trade: order not filled (price moved): ${r.body.label}` : `🤖 Auto-bought ${leg.side.toUpperCase()} @ ${Math.round(leg.price * 100)}c: ${r.body.label}\n${r.body.fills ?? r.body.count} contracts for $${Number(r.body.spend).toFixed(2)}. Est. ${(cand.ev * 100).toFixed(1)}% net return.`).catch(() => {});
+      if (c) tg.sendMessage(c.token, c.chatId, r.body.resting ? `🤖 Auto-trade: resting order placed @ ${Math.round(r.body.limitCents)}c: ${r.body.label}` : r.body.fills === 0 ? `🤖 Auto-trade: order not filled (price moved): ${r.body.label}` : `🤖 Auto-bought ${leg.side.toUpperCase()} @ ${Math.round(leg.price * 100)}c: ${r.body.label}\n${r.body.fills ?? r.body.count} contracts for $${Number(r.body.spend).toFixed(2)}. Est. ${(cand.ev * 100).toFixed(1)}% net return.`).catch(() => {});
     } else {
       autoSkip.set(keyOf(cand), Date.now() + 5 * 60000);
       if (r.body.unknown) { // we cannot tell whether it went through: stop trading on its own until you look
@@ -188,6 +193,7 @@ async function settleLiveOrders() {
 const quotes = new Map();     // ticker -> latest quote seen for a held market
 const cashing = new Set();    // order ids with a sell in flight
 async function cashOutOrder(id, { auto = false, why = 'target' } = {}) {
+  let sellCount;
   if (cashing.has(id)) return { ok: false, error: 'A sell for this trade is already in progress' };
   cashing.add(id);
   try {
@@ -196,27 +202,30 @@ async function cashOutOrder(id, { auto = false, why = 'target' } = {}) {
     const key = crypto.createPrivateKey(creds.pem);
     const l = live.load(), o = l.orders.find(x => x.id === id);
     if (!o || !live.isOpen(o)) return { ok: false, error: 'That trade is not open' };
+    if (o.status === 'resting') return { ok: false, error: 'This order is still resting. Wait for it to fill or expire.' };
     if (!(o.fills > 0)) return { ok: false, error: 'This trade has no confirmed fill. Check it in Kalshi.' };
     if (o.cashOutState === 'unknown') return { ok: false, error: 'An earlier sell could not be confirmed. Check Kalshi before selling again.' };
     let q;
     try { q = await fetchQuote(o.ticker); } catch { return { ok: false, error: 'Could not get a fresh price. Nothing was sold.' }; }
     const v = live.cashOutValue(o, q);
     if (!v) return { ok: false, error: 'Nobody is bidding right now. Nothing was sold.' };
+    if (auto && (why === 't1' || why === 't2')) { const act = live.targetAction(o, q, l.settings); if (!act || act.step !== why) return { ok: false, skipped: true }; sellCount = act.sell; }
     if (auto && why === 'target' && v.ret < l.settings.cashOutPct / 100) return { ok: false, skipped: true };
     if (auto && why === 'stop' && v.ret > -l.settings.stopLossPct / 100) return { ok: false, skipped: true };
     o.cashOutTryAt = Date.now(); live.save(l); // write-ahead, and the pause between automatic tries
     let json;
-    try { json = await authedPost(creds.keyId, key, ORDER_PATH, live.cashOutBody(o, q, crypto.randomUUID())); }
+    try { json = await authedPost(creds.keyId, key, ORDER_PATH, live.cashOutBody(o, q, crypto.randomUUID(), sellCount)); }
     catch (e) {
       if (e.status >= 400 && e.status < 500) { o.cashOutError = e.message; live.save(l); return { ok: false, error: `Kalshi did not take the sell order (${e.message}). Nothing was sold.` }; }
       o.cashOutState = 'unknown'; live.save(l);
       return { ok: false, error: `Could not confirm the sell (${e.message || 'no response'}). Check Kalshi before trying again.` };
     }
     const r = live.applyCashOut(l, o, json, Date.now(), auto);
+    if (why === 't1' && r.status === 'partial') o.t1Done = true; // first target is done; the rest waits for the final rule
     live.save(l);
     if (r.status === 'unfilled') return { ok: false, error: 'Not sold: no buyer at that price right now. Try again in a moment.' };
     const c = tgCreds();
-    if (c) tg.sendMessage(c.token, c.chatId, `💰 ${auto ? (why === 'stop' ? 'Auto stop-loss' : 'Auto cash-out') : 'Cashed out'}: ${o.label || o.ticker}\n${r.sold} contracts for $${r.proceeds.toFixed(2)} (${r.pnl >= 0 ? '+' : '−'}$${Math.abs(r.pnl).toFixed(2)})${r.status === 'partial' ? ' — only part sold, the rest is still open' : ''}`).catch(() => {});
+    if (c) tg.sendMessage(c.token, c.chatId, `💰 ${auto ? (why === 'stop' ? 'Auto stop-loss' : why === 't1' ? 'Sell target 1 (75% of max)' : why === 't2' ? 'Sell target 2 (max)' : 'Auto cash-out') : 'Cashed out'}: ${o.label || o.ticker}\n${r.sold} contracts for $${r.proceeds.toFixed(2)} (${r.pnl >= 0 ? '+' : '−'}$${Math.abs(r.pnl).toFixed(2)})${r.status === 'partial' ? ' — only part sold, the rest is still open' : ''}`).catch(() => {});
     return { ok: true, ...r };
   } finally { cashing.delete(id); }
 }
@@ -225,7 +234,7 @@ async function cashOutOrder(id, { auto = false, why = 'target' } = {}) {
 let acctAt = 0;
 async function syncAccount(force = false) {
   const l0 = live.load();
-  if (!l0.settings.accountWide || (MOCK && !process.env.KALSHI_BASE)) return;
+  if ((!l0.settings.accountWide && !l0.orders.some(o => o.status === 'resting')) || (MOCK && !process.env.KALSHI_BASE)) return;
   if (!force && Date.now() - acctAt < 15000) return;
   const creds = vault.load(PASSCODE);
   if (!creds) return;
@@ -235,13 +244,42 @@ async function syncAccount(force = false) {
     const j = await authedGet(creds.keyId, key, '/portfolio/positions?limit=200&settlement_status=unsettled&count_filter=position');
     const positions = live.parsePositions(j);
     live.setAccount(positions);
-    const l = live.load();
-    const need = positions.map(p => p.ticker).filter(t => !l.orders.some(o => live.isOpen(o) && o.ticker === t));
+    const l1 = live.load();
+    const need = positions.map(p => p.ticker).filter(t => !l1.orders.some(o => live.isOpen(o) && o.ticker === t));
     const info = {};
     if (need.length) for (const m of await fetchMarketsByTickers([...new Set(need)].slice(0, 100)).catch(() => [])) info[m.ticker] = { label: m.title ? `${m.title}${m.subtitle ? ' — ' + m.subtitle : ''}` : m.ticker, closeTs: m.closeTs };
+    // reload right before writing, with nothing awaited in between, so an order placed meanwhile is never overwritten
+    const l = live.load();
+    const before = JSON.stringify(l.orders.filter(o => o.status === 'resting'));
+    live.restingUpdate(l, positions); // read fills of resting orders first, so they are not mistaken for outside bets
     const r = live.adoptPositions(l, positions, info);
-    if (r.added || r.closed) live.save(l);
+    if (r.added || r.closed || before !== JSON.stringify(l.orders.filter(o => o.status === 'resting'))) live.save(l);
   } catch (e) { console.error('account sync failed:', e.message); }
+}
+
+// Resting entry orders: when one reaches its expiry, cancel what is left at Kalshi, read the final fills and close it out.
+async function restingWatch() {
+  const l0 = live.load();
+  if (!l0.orders.some(o => o.status === 'resting')) return;
+  const creds = vault.load(PASSCODE);
+  if (!creds) return;
+  const due = live.restingUpdate(l0, live.accountPositions());
+  if (!due.length) return;
+  const key = crypto.createPrivateKey(creds.pem);
+  for (const o of due) {
+    if (!o.orderId) continue;
+    try { await authedRequest('DELETE', creds.keyId, key, `${ORDER_PATH}/${encodeURIComponent(o.orderId)}`); }
+    catch (e) { if (!(e.status === 404)) { console.error('cancel resting order failed:', e.message); return; } } // 404: already gone (filled or expired). Anything else: try again next round
+  }
+  await syncAccount(true);
+  const l = live.load();
+  live.restingUpdate(l, live.accountPositions(), Date.now(), { finalize: true });
+  live.save(l);
+  const c = tgCreds();
+  if (c) for (const o of due) {
+    const f = l.orders.find(x => x.id === o.id);
+    if (f) tg.sendMessage(c.token, c.chatId, f.status === 'unfilled' ? `⏱️ Resting order expired with no fill: ${f.label || f.ticker}` : `✅ Resting order ${f.status === 'partial' ? 'partly filled' : 'filled'}: ${f.fills} of ${f.count} contracts · ${f.label || f.ticker}`).catch(() => {});
+  }
 }
 
 let cashChecking = false;
@@ -250,18 +288,21 @@ async function cashOutWatch() {
   cashChecking = true;
   try {
     await syncAccount();
+    await restingWatch().catch(e => console.error('resting watch failed:', e.message));
     const l = live.load();
-    const open = l.orders.filter(o => live.isOpen(o) && o.fills > 0);
+    const open = l.orders.filter(o => live.isOpen(o) && o.fills > 0 && o.status !== 'resting');
     if (!open.length) return;
     const fresh = await fetchMarketsByTickers([...new Set(open.map(o => o.ticker))]);
     for (const f of fresh) quotes.set(f.ticker, { yesBid: f.yesBid, noBid: f.noBid, yesAsk: f.yesAsk, at: Date.now() });
-    const pct = l.settings.cashOutPct, stop = l.settings.stopLossPct;
-    if (!(pct > 0) && !(stop > 0)) return;
+    const tgt = l.settings.targetsOn, pct = tgt ? 0 : l.settings.cashOutPct, stop = l.settings.stopLossPct; // sell targets replace the single cash-out target
+    if (!(pct > 0) && !(stop > 0) && !tgt) return;
     for (const o of open) {
       if (o.cashOutState === 'unknown' || Date.now() - (o.cashOutTryAt || 0) < 30000) continue;
       const v = live.cashOutValue(o, quotes.get(o.ticker));
       if (!v) continue;
-      if (pct > 0 && v.ret >= pct / 100) await cashOutOrder(o.id, { auto: true, why: 'target' });
+      const act = tgt ? live.targetAction(o, quotes.get(o.ticker), l.settings) : null;
+      if (act) await cashOutOrder(o.id, { auto: true, why: act.step });
+      else if (pct > 0 && v.ret >= pct / 100) await cashOutOrder(o.id, { auto: true, why: 'target' });
       else if (stop > 0 && v.ret <= -stop / 100) await cashOutOrder(o.id, { auto: true, why: 'stop' });
     }
   } catch (e) { console.error('cash-out watch failed:', e.message); }

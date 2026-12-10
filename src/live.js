@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fee } from './scoring.js';
 
 export const LIMITS = { perTradeHard: 100, dailyHard: 500, lossHard: 500, openHard: 1000, pctMin: 1, pctMax: 25, streakMax: 10, openBetsMax: 10, slip: 0.02, minCloseMin: 10 };
-export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3, maxOpenBets: 10, cashOutPct: 0, autoTrade: false, autoAmount: 5, autoMinEvPct: 4, autoMinConf: 60, stopLossPct: 0, accountWide: true };
+export const DEFAULTS = { enabled: false, perTrade: 5, daily: 20, maxDailyLoss: 10, maxOpen: 15, maxPctBalance: 10, streakLimit: 3, maxOpenBets: 10, cashOutPct: 0, autoTrade: false, autoAmount: 5, autoMinEvPct: 4, autoMinConf: 60, stopLossPct: 0, accountWide: true, entryMode: 'ioc', restMins: 15, targetsOn: false, targetFinal: 'sell' };
 const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'live.json');
 
 export function load() {
@@ -55,6 +55,10 @@ export function validateSettings(inp, cur) {
   }
   if (typeof inp.autoTrade === 'boolean') out.autoTrade = inp.autoTrade;
   if (typeof inp.accountWide === 'boolean') out.accountWide = inp.accountWide;
+  if (inp.entryMode !== undefined) { if (!['ioc', 'resting'].includes(inp.entryMode)) return { error: 'Entry type must be instant or resting' }; out.entryMode = inp.entryMode; }
+  if (inp.restMins !== undefined) { const v = Number(inp.restMins); if (!Number.isInteger(v) || v < 2 || v > 60) return { error: 'Resting time must be a whole number from 2 to 60 minutes' }; out.restMins = v; }
+  if (typeof inp.targetsOn === 'boolean') out.targetsOn = inp.targetsOn;
+  if (inp.targetFinal !== undefined) { if (!['sell', 'hold'].includes(inp.targetFinal)) return { error: 'After the first sale, choose sell the rest or hold' }; out.targetFinal = inp.targetFinal; }
   if (inp.stopLossPct !== undefined) {
     const v = Number(inp.stopLossPct);
     if (!(v === 0 || (Number.isFinite(v) && v >= 10 && v <= 90))) return { error: 'Stop-loss must be Off, or between 10% and 90%' };
@@ -74,7 +78,7 @@ export function validateSettings(inp, cur) {
 }
 
 // ---- risk state, derived from the order log ----
-export const isOpen = o => !o.settled && ['filled', 'partial', 'submitted', 'unknown'].includes(o.status);
+export const isOpen = o => !o.settled && ['filled', 'partial', 'submitted', 'unknown', 'resting'].includes(o.status);
 
 // ---- whole-account view: bets held on Kalshi that were not placed through KashPick ----
 let account = { at: 0, positions: [] };
@@ -196,7 +200,14 @@ export function planOrder({ pick, amount, quote, settings, spent, balance, risk 
     return { ok: false, error: `Price moved from ${Math.round(leg.price * 100)}c to ${Math.round(askNow * 100)}c. Check the new pick.` };
   }
 
-  const limitCents = Math.ceil(askNow * 100 - 1e-9);
+  let limitCents = Math.ceil(askNow * 100 - 1e-9);
+  const resting = settings.entryMode === 'resting';
+  if (resting) { // rest one cent above the best bid (never at or through the ask), so the order waits instead of paying the spread
+    const bid = leg.side === 'yes' ? quote.yesBid : quote.noBid;
+    if (!(bid > 0 && bid < 1)) return { ok: false, error: 'No bid to rest next to right now' };
+    limitCents = Math.min(limitCents - 1, Math.round(bid * 100) + 1);
+    if (limitCents < 1) return { ok: false, error: 'No room to rest an order at that price' };
+  }
   const limit = limitCents / 100;
   const per = limit + fee(limit);
   if (pick.estProb - per <= 0) return { ok: false, error: 'The edge is gone at the current price' };
@@ -220,7 +231,13 @@ export function planOrder({ pick, amount, quote, settings, spent, balance, risk 
     if (notional > cap + 1e-9) return { ok: false, error: `Over your ${settings.maxPctBalance}% of balance limit ($${cap.toFixed(2)} on a $${balance.toFixed(2)} balance)` };
   }
 
-  return { ok: true, order: { ticker: leg.ticker, side: leg.side, count, limitCents, notional, estProb: pick.estProb } };
+  const order = { ticker: leg.ticker, side: leg.side, count, limitCents, notional, estProb: pick.estProb };
+  if (resting) {
+    const mins = Math.min(settings.restMins ?? 15, Math.floor((quote.closeTs - now) / 60000) - 5);
+    if (mins < 2) return { ok: false, error: 'That market closes too soon to rest an order' };
+    Object.assign(order, { resting: true, expiresAt: now + mins * 60000, expiresAtSec: Math.floor((now + mins * 60000) / 1000) });
+  }
+  return { ok: true, order };
 }
 
 // Request body for POST /portfolio/events/orders (V2). Immediate-or-cancel so nothing is left resting after we stop watching.
@@ -231,8 +248,8 @@ export function orderBody(o, clientOrderId) {
   return {
     ticker: o.ticker, side: o.side === 'yes' ? 'bid' : 'ask',
     count: Number(o.count).toFixed(2), price: (yesCents / 100).toFixed(2),
-    time_in_force: 'immediate_or_cancel', self_trade_prevention_type: 'taker_at_cross',
-    client_order_id: clientOrderId,
+    ...(o.resting ? { time_in_force: 'good_till_canceled', expiration_time: o.expiresAtSec, post_only: true } : { time_in_force: 'immediate_or_cancel' }),
+    self_trade_prevention_type: 'taker_at_cross', client_order_id: clientOrderId,
   };
 }
 
@@ -242,6 +259,7 @@ export function summarizeResponse(json, o) {
   if (json && json.fill_count !== undefined) { // V2 response (top level)
     const filled = Number(json.fill_count);
     if (!Number.isFinite(filled)) return { status: 'submitted', fills: null, spend: o.notional, orderId };
+    if (o.resting && filled <= 0 && Number(json.remaining_count) > 0) return { status: 'resting', fills: 0, spend: o.notional, orderId }; // waiting in the book; the notional stays reserved
     if (filled <= 0) return { status: 'unfilled', fills: 0, spend: 0, orderId };
     const avg = Number(json.average_fill_price), fee = Number(json.average_fee_paid ?? 0);
     if (!Number.isFinite(avg)) return { status: filled < o.count ? 'partial' : 'filled', fills: filled, spend: o.notional, orderId };
@@ -258,7 +276,7 @@ export function summarizeResponse(json, o) {
 // Running tally of real trades for the calculator page: entered (open) and completed (settled).
 const r2 = x => Math.round(x * 100) / 100;
 export function realStats(l, now = Date.now()) {
-  const filled = l.orders.filter(o => ['filled', 'partial', 'unknown', 'submitted'].includes(o.status) && (o.spend || 0) > 0);
+  const filled = l.orders.filter(o => ['filled', 'partial', 'unknown', 'submitted', 'resting'].includes(o.status) && (o.spend || 0) > 0);
   const done = filled.filter(o => o.settled && o.pnl != null);
   const open = filled.filter(isOpen);
   const contracts = o => (Number.isFinite(o.fills) && o.fills > 0 ? o.fills : o.count || 0);
@@ -294,8 +312,8 @@ export function cashOutValue(o, q) {
 
 // V2 orders are YES-leg only: selling YES is "ask"; closing a NO holding means buying YES ("bid"). reduce_only means it can never open a new position.
 // The limit sits 1c through the bid so a fill-or-cancel order still fills if the price ticks a little.
-export function cashOutBody(o, q, clientOrderId) {
-  const n = contractsOf(o);
+export function cashOutBody(o, q, clientOrderId, count) {
+  const n = count > 0 ? Math.min(count, contractsOf(o)) : contractsOf(o);
   const yes = o.side === 'yes';
   const px = yes ? Math.max(0.01, Math.round((q.yesBid - 0.01) * 100) / 100) : Math.min(0.99, Math.round(((1 - q.noBid) + 0.01) * 100) / 100);
   return { ticker: o.ticker, side: yes ? 'ask' : 'bid', count: n.toFixed(2), price: px.toFixed(2), time_in_force: 'immediate_or_cancel',
@@ -343,5 +361,57 @@ export function autoCandidate(top, l, risk, now = Date.now()) {
     if (risk.openTickers.has(t) || recent.has(t)) continue;
     return c;
   }
+  return null;
+}
+
+// ---- resting entry orders: fills are read from the account's positions ----
+export const heldOf = (positions, ticker, side) => positions.find(p => p.ticker === ticker && p.side === side) || { contracts: 0, exposure: 0 };
+export const accountPositions = () => account.positions;
+
+// Update resting orders from a positions snapshot. With finalize, orders past their expiry (or all of them) are closed out:
+// filled contracts stay as an open bet, an order with no fills becomes 'unfilled'. Returns the orders that need cancelling at Kalshi.
+export function restingUpdate(l, positions, now = Date.now(), { finalize = false } = {}) {
+  const due = [];
+  for (const o of l.orders.filter(x => x.status === 'resting')) {
+    const h = heldOf(positions, o.ticker, o.side);
+    const fills = Math.max(0, Math.round((h.contracts - (o.baseHeld || 0)) * 100) / 100);
+    if (fills > (o.fills || 0)) {
+      o.fills = Math.min(fills, o.count);
+      const exposure = Math.max(0, h.exposure - (o.baseExposure || 0));
+      o.spend = Math.round((exposure + o.fills * fee(o.limitCents / 100)) * 100) / 100; // exposure excludes fees: add the taker fee as a safe upper bound
+    }
+    const expired = now >= (o.expiresAt || 0);
+    if (o.fills >= o.count - 0.001) { o.status = 'filled'; o.spend = o.spend || o.notional; continue; }
+    if (expired && !finalize) due.push(o);
+    if (expired && finalize) {
+      if (o.fills > 0) o.status = 'partial';
+      else { o.status = 'unfilled'; o.spend = 0; }
+    }
+  }
+  return due;
+}
+
+// ---- sell targets: sell half near the top of the possible gain, then the rest at the best price or hold ----
+// Progress runs from 0 (bought at cost) to 1 (bid at 99c, the most a position can be sold for).
+export const TARGET_TOP = 0.99;
+export function targetProgress(o, q) {
+  const n = contractsOf(o);
+  if (!n || !(o.spend > 0) || !q) return null;
+  const bid = o.side === 'yes' ? q.yesBid : q.noBid;
+  if (!validPx(bid)) return null;
+  const cost = o.spend / n;
+  if (cost >= TARGET_TOP) return null;
+  return { bid, progress: (bid - cost) / (TARGET_TOP - cost) };
+}
+// What the sell-target rule wants done for one open position right now: { sell: contracts, step: 't1'|'t2' } or null.
+export function targetAction(o, q, settings) {
+  if (!settings.targetsOn || o.status === 'resting') return null;
+  const t = targetProgress(o, q), n = contractsOf(o);
+  if (!t || !n) return null;
+  if (!o.t1Done) {
+    if (t.progress >= 0.75) return { step: 't1', sell: n >= 2 ? Math.floor(n / 2) : n }; // a single contract cannot be split: sell it all
+    return null;
+  }
+  if (settings.targetFinal === 'sell' && t.progress >= 1) return { step: 't2', sell: n };
   return null;
 }
