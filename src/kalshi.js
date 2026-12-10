@@ -132,3 +132,9 @@ export async function fetchExclusiveEvents(windowHours = 48) {
   } catch (e) { console.error('exclusive events lookup failed:', e.message); exclusiveCache = { at: Date.now() - 25 * 60000, set: exclusiveCache.set }; } // retry in ~5 min, keep the old list
   return exclusiveCache.set;
 }
+
+// 1-minute candles for a batch of markets (the screener builds 5/10/15 minute candles from these). Returns Map ticker -> raw JSON.
+export async function fetchMinuteCandles(tickers, hours = 3) {
+  const end = Math.floor(Date.now() / 1000), j = await getJson('/markets/candlesticks', { market_tickers: tickers.join(','), start_ts: end - hours * 3600, end_ts: end, period_interval: 1 }, 2);
+  return new Map((j.markets || []).map(e => [e.market_ticker || e.ticker, e]));
+}

@@ -2,10 +2,11 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchOpenMarkets, fetchExclusiveEvents, fetchMarketsByTickers, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
+import { fetchOpenMarkets, fetchExclusiveEvents, fetchMinuteCandles, fetchMarketsByTickers, fetchMarket, fetchQuote, debugSamples, scanInfo } from './kalshi.js';
 import { scoreMarkets, CFG } from './scoring.js';
 import * as paper from './paper.js';
 import * as forward from './forward.js';
+import * as screener from './screener.js';
 import crypto from 'node:crypto';
 import * as vault from './vault.js';
 import * as tg from './telegram.js';
@@ -155,6 +156,20 @@ async function autoEnter() {
     }
   } catch (e) { console.error('auto-enter failed:', e.message); }
   finally { autoBusy = false; }
+}
+
+// ---- Candle screener (admin): 5/10/15 minute candle patterns on the most traded markets. Scans on request, at most once a minute. ----
+const scr = { running: false, at: 0, rows: [], scanned: 0, failed: 0, error: null };
+async function runScreener() {
+  if (scr.running || Date.now() - scr.at < 60000) return;
+  scr.running = true;
+  try {
+    const list = screener.pickUniverse([...universe.values()]);
+    if (!list.length) { Object.assign(scr, { rows: [], scanned: 0, failed: 0, at: Date.now(), error: universe.size ? null : 'The first market scan is still running' }); return; }
+    const r = await screener.screen(list, MOCK ? async () => new Map() : fetchMinuteCandles, { sleep: () => new Promise(res => setTimeout(res, 350)) });
+    Object.assign(scr, { rows: r.rows, scanned: r.scanned, failed: r.failed, at: r.at, error: r.scanned || !r.failed ? null : 'Kalshi did not return candles. Try again shortly.' });
+  } catch (e) { scr.error = e.message; scr.at = Date.now(); console.error('screener failed:', e.message); }
+  finally { scr.running = false; }
 }
 
 // ---- Backtest (background job; one at a time) ----
@@ -529,6 +544,11 @@ http.createServer(async (req, res) => {
       runBacktestJob({ days, stake, minEv, maxEvents, sellPct, learn: b.learn === true });
       return send(res, 200, { ok: true });
     } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
+  }
+  if (url.pathname === '/api/screener' && req.method === 'GET') {
+    if (!authCheck(req, res, { required: true })) return;
+    runScreener();
+    return send(res, 200, { ok: true, running: scr.running, at: scr.at, scanned: scr.scanned, failed: scr.failed, error: scr.error, rows: scr.rows.slice(0, 300) });
   }
   if (url.pathname === '/api/forward' && req.method === 'GET') return send(res, 200, { ok: true, ...forward.stats() });
   if (url.pathname === '/api/filters' && req.method === 'GET') return send(res, 200, { ok: true, settings: filters.load(), defaults: filters.DEFAULTS });
