@@ -160,8 +160,9 @@ async function autoEnter() {
 
 // ---- Candle screener (admin): 5/10/15 minute candle patterns on the most traded markets. Scans on request, at most once a minute. ----
 const scr = { running: false, at: 0, rows: [], scanned: 0, failed: 0, error: null };
+let scrSaved = screener.loadState(), scrHandledAt = 0;
 async function runScreener() {
-  if (scr.running || Date.now() - scr.at < 60000) return;
+  if (scr.running || Date.now() - scr.at < 55000) return;
   scr.running = true;
   try {
     const list = screener.pickUniverse([...universe.values()]);
@@ -170,6 +171,22 @@ async function runScreener() {
     Object.assign(scr, { rows: r.rows, scanned: r.scanned, failed: r.failed, at: r.at, error: r.scanned || !r.failed ? null : 'Kalshi did not return candles. Try again shortly.' });
   } catch (e) { scr.error = e.message; scr.at = Date.now(); console.error('screener failed:', e.message); }
   finally { scr.running = false; }
+}
+
+// Every minute, with alerts on: scan, then send one Telegram message per fresh setup (a side to bet, with a confidence score).
+async function screenerTick() {
+  if (!PASSCODE || !scrSaved.settings.alerts || !universe.size) return;
+  await runScreener();
+  if (scr.at <= scrHandledAt || scr.error) return;
+  scrHandledAt = scr.at;
+  const c = tgCreds();
+  if (!c) return;
+  const picks = screener.pickAlerts(screener.buildSetups(scr.rows), scrSaved.state, Date.now(), { minConf: scrSaved.settings.minConf });
+  for (const x of picks) {
+    const r = await tg.sendMessage(c.token, c.chatId, screener.formatSetup(x));
+    if (!r.ok) { delete scrSaved.state.sent[x.key]; delete scrSaved.state.last[x.ticker + '|' + x.side]; console.error('screener alert failed:', r.error); }
+  }
+  if (picks.length) screener.saveState(scrSaved);
 }
 
 // ---- Backtest (background job; one at a time) ----
@@ -548,7 +565,18 @@ http.createServer(async (req, res) => {
   if (url.pathname === '/api/screener' && req.method === 'GET') {
     if (!authCheck(req, res, { required: true })) return;
     runScreener();
-    return send(res, 200, { ok: true, running: scr.running, at: scr.at, scanned: scr.scanned, failed: scr.failed, error: scr.error, rows: scr.rows.slice(0, 300) });
+    return send(res, 200, { ok: true, running: scr.running, at: scr.at, scanned: scr.scanned, failed: scr.failed, error: scr.error, rows: scr.rows.slice(0, 300),
+      settings: scrSaved.settings, telegram: Boolean(tgCreds()), setups: screener.buildSetups(scr.rows).slice(0, 20) });
+  }
+  if (url.pathname === '/api/screener/settings' && req.method === 'POST') {
+    if (!authCheck(req, res, { required: true })) return;
+    try {
+      const v = screener.validateSettings(JSON.parse(await readBody(req, 512)), scrSaved.settings);
+      if (v.error) return send(res, 400, { ok: false, error: v.error });
+      if (v.settings.alerts && !tgCreds()) return send(res, 400, { ok: false, error: 'Connect Telegram first (Connections page)' });
+      scrSaved.settings = v.settings; screener.saveState(scrSaved);
+      return send(res, 200, { ok: true, settings: v.settings });
+    } catch { return send(res, 400, { ok: false, error: 'Bad request' }); }
   }
   if (url.pathname === '/api/forward' && req.method === 'GET') return send(res, 200, { ok: true, ...forward.stats() });
   if (url.pathname === '/api/filters' && req.method === 'GET') return send(res, 200, { ok: true, settings: filters.load(), defaults: filters.DEFAULTS });
@@ -633,3 +661,4 @@ scan();
 setInterval(scan, SCAN_MS);
 setInterval(quickCheck, CHECK_MS);
 setInterval(cashOutWatch, CHECK_MS);
+setInterval(() => screenerTick().catch(e => console.error('screener tick failed:', e.message)), 60000);

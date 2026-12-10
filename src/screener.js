@@ -99,7 +99,14 @@ export function scanSeries(candles1m, minutes, { now = Date.now(), lookback = 2,
   for (let age = 0; age < lookback && cs.length - age >= 3; age++) {
     const upto = cs.slice(0, cs.length - age);
     if (upto[upto.length - 1].v < minVolume) continue;
-    for (const d of detect(upto)) hits.push({ ...d, age, ts: upto[upto.length - 1].ts, minutes });
+    const last = upto[upto.length - 1], trend = trendOf(upto, upto.length - 1);
+    const prior = upto.slice(-7, -1), avgV = prior.length ? prior.reduce((a, c) => a + c.v, 0) / prior.length : 0;
+    let streak = 0; // how many candles in a row led into this one in the trend direction
+    for (let i = upto.length - 2; i > 0 && streak < 5 && trend; i--) { if ((upto[i].c - upto[i - 1].c) * trend > 0) streak++; else break; }
+    for (const d of detect(upto)) {
+      const side = d.bias === 'bullish' ? 'yes' : d.bias === 'bearish' ? 'no' : trend ? (trend > 0 ? 'no' : 'yes') : null; // indecision after a move: bet on the turn
+      hits.push({ ...d, age, ts: last.ts, minutes, side, trend, streak, volRatio: avgV > 0 ? last.v / avgV : null, range: last.h - last.l });
+    }
   }
   return { hits, candles: cs.slice(-14) };
 }
@@ -134,4 +141,83 @@ export async function screen(markets, fetch1m, { now = Date.now(), batch = 25, s
   }
   rows.sort((a, b) => a.age - b.age || a.minutes - b.minutes || (b.vol24 - a.vol24));
   return { rows, scanned, failed, at: now };
+}
+
+
+// ---- confidence ----
+// A transparent score from 30 to 90, NOT a win probability: how textbook the candle is, whether it follows a real move,
+// volume and size of the signal candle, the time frame, and how many time frames agree.
+const BASE = { star: 58, engulfing: 56, hammer: 54, inverted: 54, piercing: 54, doji: 48, marubozu: 50, spinning: 42 };
+export function scoreHit(h) {
+  let s = BASE[h.kind] ?? 45;
+  if (h.kind === 'doji') s += /Dragonfly|Gravestone/.test(h.pattern) ? 4 : h.bias === 'neutral' ? -3 : 0;
+  if (h.kind !== 'marubozu' && h.trend) s += (h.side === 'yes' && h.trend < 0) || (h.side === 'no' && h.trend > 0) ? 8 : -6; // reversal after a move vs. against the move
+  if (h.streak >= 3) s += 4;
+  if (h.volRatio != null) s += h.volRatio >= 1.5 ? 6 : h.volRatio < 0.5 ? -6 : 0;
+  s += h.range >= 0.08 ? 5 : h.range >= 0.04 ? 3 : 0;
+  s += h.minutes >= 15 ? 4 : h.minutes >= 10 ? 2 : 0;
+  return s;
+}
+export const ratingOf = c => (c >= 70 ? 'High' : c >= 55 ? 'Medium' : 'Low');
+
+// One setup per market from the latest finished candles: tradable signals only (they have a side), merged across time frames.
+// Time frames that agree add confidence; a market with conflicting sides is skipped.
+export function buildSetups(rows) {
+  const by = new Map();
+  for (const r of rows) if (r.age === 0 && r.side) { if (!by.has(r.ticker)) by.set(r.ticker, []); by.get(r.ticker).push(r); }
+  const out = [];
+  for (const [ticker, hs] of by) {
+    if (new Set(hs.map(h => h.side)).size > 1) continue;
+    const side = hs[0].side, tfs = [...new Set(hs.map(h => h.minutes))].sort((a, b) => a - b);
+    const best = hs.map(h => ({ h, s: scoreHit(h) })).sort((a, b) => b.s - a.s)[0];
+    const ask = side === 'yes' ? hs[0].yesAsk : 1 - hs[0].yesBid;
+    let conf = best.s + Math.min(2, tfs.length - 1) * 8;
+    if (ask > 0.9 || ask < 0.1) conf -= 8; // almost no payout, or a longshot
+    conf = Math.max(30, Math.min(90, Math.round(conf)));
+    out.push({ ticker, label: hs[0].label, side, ask, yesBid: hs[0].yesBid, yesAsk: hs[0].yesAsk, closeTs: hs[0].closeTs, tfs, patterns: hs.map(h => `${h.minutes}m ${h.pattern}`), confidence: conf, rating: ratingOf(conf),
+      key: `${ticker}|${side}|${Math.max(...hs.map(h => h.ts))}` });
+  }
+  return out.sort((a, b) => b.confidence - a.confidence);
+}
+
+export function formatSetup(x, now = Date.now()) {
+  const mins = Math.max(0, Math.round((x.closeTs - now) / 60000));
+  return [`📊 Bet ${x.side.toUpperCase()} (${Math.round(x.ask * 100)}c): ${x.label}`,
+    `${x.patterns.join(' + ')}`,
+    `Confidence ${x.confidence}% (${x.rating}) · closes in ${mins >= 60 ? Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm' : mins + 'm'}`].join('\n');
+}
+
+// Which setups to send now: not already sent, not a repeat on the same market and side within 15 minutes, at or above the minimum confidence.
+export function pickAlerts(setups, state, now = Date.now(), { minConf = 55, repeatMs = 15 * 60000, cap = 60 } = {}) {
+  state.sent ||= {}; state.last ||= {}; state.day ||= { d: '', n: 0 };
+  const today = new Date(now).toISOString().slice(0, 10);
+  if (state.day.d !== today) state.day = { d: today, n: 0 };
+  for (const [k, t] of Object.entries(state.sent)) if (now - t > 6 * 3600e3) delete state.sent[k];
+  const out = [];
+  for (const x of setups) {
+    if (x.confidence < minConf || state.sent[x.key]) continue;
+    const prev = state.last[x.ticker + '|' + x.side];
+    if (prev && now - prev < repeatMs) continue;
+    if (state.day.n >= cap) break;
+    state.sent[x.key] = now; state.last[x.ticker + '|' + x.side] = now; state.day.n++;
+    out.push(x);
+  }
+  return out;
+}
+
+// ---- saved settings and the sent-list ----
+import fs from 'node:fs';
+import path from 'node:path';
+const FILE = () => path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'screener.json');
+export const DEFAULT_SETTINGS = { alerts: false, minConf: 55 };
+export function loadState() {
+  try { const j = JSON.parse(fs.readFileSync(FILE(), 'utf8')); return { settings: { ...DEFAULT_SETTINGS, ...(j.settings || {}) }, state: j.state || {} }; }
+  catch { return { settings: { ...DEFAULT_SETTINGS }, state: {} }; }
+}
+export function saveState(v) { fs.mkdirSync(path.dirname(FILE()), { recursive: true }); fs.writeFileSync(FILE(), JSON.stringify(v)); }
+export function validateSettings(inp, cur) {
+  const out = { ...cur };
+  if (typeof inp.alerts === 'boolean') out.alerts = inp.alerts;
+  if (inp.minConf !== undefined) { const v = Number(inp.minConf); if (!Number.isInteger(v) || v < 40 || v > 90) return { error: 'Minimum confidence must be a whole number from 40 to 90' }; out.minConf = v; }
+  return { settings: out };
 }
