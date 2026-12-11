@@ -46,9 +46,3 @@ When an event allows only one winner, buying NO on every market in it pays at le
 
 - **Entry type:** Instant (default) buys at the ask. Resting posts a post-only limit order one cent above the best bid, with an expiry (2-60 min, always before the market closes). Fills are read from your Kalshi positions every 15 seconds; at expiry the rest is cancelled and the order is closed out as filled, partly filled or unfilled. A resting order counts toward the limits while it waits.
 - **Sell targets:** when on, half of a position is sold once the best bid is 75% of the way from your cost to 99c; the rest is sold at 99c or held to settle (your choice). A single contract is sold whole. It replaces the single auto cash-out; stop-loss still applies.
-
-## Chart screener (admin)
-
-Side menu page that scans the most traded markets (closing in 20 minutes to 48 hours) for candle patterns on 5, 10 and 15 minute charts, built from Kalshi's 1-minute candles: doji (dragonfly, gravestone, long-legged), hammer, hanging man, inverted hammer, shooting star, marubozu, spinning top, engulfing, piercing line, dark cloud cover, morning and evening star. Candles with under a 2c range are ignored. Behind the passcode; scans at most once a minute, only while the page is open. It shows signals only and places no orders.
-
-Screener alerts: with "Telegram alerts" on, the screener scans every minute and sends one short message per setup: `Bet YES/NO (price)`, the patterns and time frames, and a confidence score (30-90). Bullish patterns mean YES, bearish mean NO, and indecision candles (doji) bet on the turn against the move before them. Confidence comes from the pattern type, trend before it, volume, candle size, time frame and how many time frames agree. It is a rough score, not a win probability. Each setup is sent once, with no repeat on the same market and side within 15 minutes, up to 60 a day.

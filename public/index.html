@@ -16,7 +16,6 @@
   .big { font-size:22px; font-weight:700; margin:2px 0 6px; }
   .leg { padding:8px 0; border-top:1px solid var(--line); } .leg:first-of-type { border-top:0; }
   .side { font-weight:700; } .yes { color:var(--good); } .no { color:var(--bad); }
-  #sKind .chip { flex:0 0 auto; white-space:nowrap; padding:8px 12px; }
   .tip { display:inline-flex; align-items:center; justify-content:center; width:16px; height:16px; margin-left:6px; border:1px solid var(--muted,#8a93a6); border-radius:50%; font-size:11px; color:var(--muted,#8a93a6); cursor:pointer; vertical-align:middle; user-select:none; }
   .row { display:flex; justify-content:space-between; gap:12px; min-width:0; } .row > * { min-width:0; } .card { overflow-wrap:anywhere; } .dim { color:var(--dim); font-size:13px; }
   .stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; text-align:center; }
@@ -74,7 +73,6 @@
   <button class="nav" data-go="calc">Profit calculator</button>
   <button class="nav" data-go="risk" id="navRisk">Risk management</button>
   <button class="nav" data-go="conn" id="kBtn">Connections</button>
-  <button class="nav" data-go="scr" id="navScr" hidden>Chart screener</button>
   <button class="nav" data-go="bt" id="navBt">Backtest</button>
   <button class="nav" data-go="paper">Paper trades</button>
 </nav>
@@ -262,22 +260,6 @@
   <div class="dim" id="fMsg" style="margin-top:8px"></div>
 </div>
 </section>
-<section class="page" data-page="scr" hidden>
-<div class="card">
-  <div class="dim">Chart screener (admin)<span class="tip" onclick="this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></div>
-  <div class="dim" hidden style="margin:4px 0">Scans the most traded markets for candle patterns on 5, 10 and 15 minute charts, built from Kalshi's 1-minute candles. Candles under a 2c range are ignored. Signals are hints about the next move, not predictions, and nothing is bought from here.</div>
-  <div class="chips" id="sTf" style="margin-top:8px"><button class="chip" data-v="0">All</button><button class="chip" data-v="5">5m</button><button class="chip" data-v="10">10m</button><button class="chip" data-v="15">15m</button></div>
-  <div class="chips" id="sKind" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px"><button class="chip" data-v="">All</button><button class="chip" data-v="doji">Doji</button><button class="chip" data-v="hammer">Hammer</button><button class="chip" data-v="inverted">Inverted</button><button class="chip" data-v="engulfing">Engulfing</button><button class="chip" data-v="other">Other</button></div>
-  <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="sNew" checked> Latest candle only</label>
-  <label class="dim" style="display:block;margin-top:10px"><input type="checkbox" id="sAlert"> Telegram alerts for new setups<span class="tip" onclick="event.preventDefault();this.parentNode.nextElementSibling.hidden=!this.parentNode.nextElementSibling.hidden">i</span></label>
-  <div class="dim" hidden style="margin:4px 0">Scans every minute while on. One message per setup: the side to bet and a confidence score from the candle, the trend before it, volume, size and how many time frames agree. It is a rough score, not a win probability. Needs Telegram connected.</div>
-  <div class="dim">Only alert at confidence of at least</div>
-  <div class="chips" id="sConf" style="margin-top:6px"><button class="chip" data-v="50">50</button><button class="chip" data-v="55">55</button><button class="chip" data-v="65">65</button><button class="chip" data-v="75">75</button></div>
-  <div class="dim" id="sMsg" style="margin-top:6px"></div>
-  <div class="dim" id="sInfo" style="margin-top:6px">Loading…</div>
-</div>
-<div id="sList"></div>
-</section>
 <section class="page" data-page="paper" hidden>
 <div class="card" id="fwd"><div class="dim">Loading forward test…</div></div>
 <div class="card"><div class="stats" id="stats"></div></div>
@@ -323,7 +305,7 @@ function candHtml(p, best) {
   </div>`;
 }
 
-const PAGES = { scr: 'Chart screener', home: 'Best bet', calc: 'Profit calculator', bt: 'Backtest', filt: 'Best bet filters', risk: 'Risk management', conn: 'Connections', paper: 'Paper trades' };
+const PAGES = { home: 'Best bet', calc: 'Profit calculator', bt: 'Backtest', filt: 'Best bet filters', risk: 'Risk management', conn: 'Connections', paper: 'Paper trades' };
 let page = 'home';
 function openMenu(o) { $('drawer').classList.toggle('open', o); $('scrim').hidden = !o; }
 function go(name) {
@@ -337,7 +319,6 @@ function go(name) {
   window.scrollTo(0, 0);
   if (name === 'conn' && typeof loadStatus === 'function') loadStatus();
   if (name === 'risk' && typeof loadLive === 'function') loadLive();
-  if (name === 'scr' && typeof loadScreener === 'function') loadScreener();
   if (name === 'filt' && typeof loadFilters === 'function') loadFilters();
   if (name === 'bt' && typeof btPoll === 'function' && getPass()) btPoll();
 }
@@ -546,7 +527,7 @@ async function refresh() {
     $('sub').textContent = s.error ? `Scan error: ${s.error}`
       : !s.lastScanAt ? 'Starting up: the first scan of all markets takes a minute or two…'
       : `${s.scanned.toLocaleString()} markets scanned · ${s.eligible.toLocaleString()} tradable · live · checked ${s.lastCheckAt || s.lastScanAt ? new Date(s.lastCheckAt || s.lastScanAt).toLocaleTimeString() : ''}${s.mock ? ' · MOCK DATA' : ''}`;
-    $('kBtn').hidden = $('navRisk').hidden = $('navScr').hidden = !s.kalshi || !s.kalshi.enabled;
+    $('kBtn').hidden = $('navRisk').hidden = !s.kalshi || !s.kalshi.enabled;
     if (s.kalshi && !$('kPanel').dataset.init) {
       $('kPanel').dataset.init = 1;
       showPassBox(!getPass());
@@ -574,7 +555,6 @@ async function refresh() {
     syncPick();
     if (page === 'risk') loadLive();
     loadForward();
-    if (page === 'scr') loadScreener();
     const p = s.paper;
     $('stats').innerHTML = `<div><b>${money(p.bankroll)}</b><span class="dim">bankroll</span></div>
       <div><b class="${p.pnl >= 0 ? 'pos' : 'neg'}">${money(p.pnl)}</b><span class="dim">P/L</span></div>
@@ -588,41 +568,6 @@ async function refresh() {
 
 
 let realOpen = [], realStats = null;
-
-let sTf = 0, sKind = '', sRows = [], sConf = 55;
-function paintScrChips() { paintChips('#sTf', String(sTf)); paintChips('#sKind', sKind); }
-document.querySelectorAll('#sTf .chip').forEach(b => b.onclick = () => { sTf = Number(b.dataset.v); paintScrChips(); paintScreener(); });
-async function saveScr() { const j = await jsonOf(await authFetch('/api/screener/settings', { method: 'POST', body: JSON.stringify({ alerts: $('sAlert').checked, minConf: sConf }) })); say('sMsg', j.ok ? (j.settings.alerts ? 'Alerts on' : 'Alerts off') : (j.error || 'Could not save'), j.ok ? 'pos' : 'neg'); if (!j.ok) await loadScreener(true); }
-$('sAlert').onchange = saveScr;
-document.querySelectorAll('#sConf .chip').forEach(b => b.onclick = () => { sConf = Number(b.dataset.v); paintChips('#sConf', String(sConf)); saveScr(); });
-document.querySelectorAll('#sKind .chip').forEach(b => b.onclick = () => { sKind = b.dataset.v; paintScrChips(); paintScreener(); });
-$('sNew').onchange = paintScreener;
-function miniChart(cs) {
-  if (!cs.length) return '';
-  const lo = Math.min(...cs.map(c => c[2])), hi = Math.max(...cs.map(c => c[1])), W = 154, H = 44, step = W / cs.length, y = v => H - 2 - (v - lo) / ((hi - lo) || 1) * (H - 4);
-  return '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" style="flex:none">' + cs.map((c, i) => {
-    const x = i * step + step / 2, up = c[3] >= c[0], col = up ? 'var(--good)' : 'var(--bad)', last = i === cs.length - 1;
-    return '<line x1="' + x + '" x2="' + x + '" y1="' + y(c[1]) + '" y2="' + y(c[2]) + '" stroke="' + col + '"/><rect x="' + (x - step * .3) + '" y="' + Math.min(y(c[0]), y(c[3])) + '" width="' + step * .6 + '" height="' + Math.max(1.5, Math.abs(y(c[0]) - y(c[3]))) + '" fill="' + col + '"' + (last ? ' stroke="var(--acc)" stroke-width="1.5"' : '') + '/>';
-  }).join('') + '</svg>';
-}
-function paintScreener() {
-  const keep = r => (!sTf || r.minutes === sTf) && (!sKind || (sKind === 'other' ? !['doji', 'hammer', 'inverted', 'engulfing'].includes(r.kind) : r.kind === sKind)) && (!$('sNew').checked || r.age === 0);
-  const rows = sRows.filter(keep);
-  $('sList').innerHTML = rows.slice(0, 80).map(r => '<div class="card"><div class="row" style="gap:10px"><div style="min-width:0"><div><b>' + esc(r.pattern) + '</b> <span class="tag" style="margin:0 0 0 4px">' + r.minutes + 'm</span> <span class="' + (r.bias === 'bullish' ? 'pos' : r.bias === 'bearish' ? 'neg' : 'dim') + '">' + esc(r.bias) + '</span></div>'
-    + (r.side ? '<div>Bet <b class="' + (r.side === 'yes' ? 'pos' : 'neg') + '">' + r.side.toUpperCase() + '</b></div>' : '')
-    + '<div class="dim" style="margin-top:2px">' + esc(r.label) + '</div>'
-    + '<div class="dim">' + (r.age === 0 ? 'Latest candle' : r.age + ' candle' + (r.age > 1 ? 's' : '') + ' ago') + ' · YES ' + c(r.yesBid) + '/' + c(r.yesAsk) + ' · closes in ' + (r.closeTs - Date.now() > 3600e3 ? Math.floor((r.closeTs - Date.now()) / 3600e3) + 'h' : Math.max(0, Math.round((r.closeTs - Date.now()) / 60000)) + 'm') + '</div></div>' + miniChart(r.candles) + '</div></div>').join('')
-    || '<div class="card empty">No matching candles right now.</div>';
-}
-async function loadScreener(force) {
-  try {
-    const j = await jsonOf(await authFetch('/api/screener'));
-    if (!j.ok) return;
-    sRows = j.rows; paintScrChips(); paintScreener();
-    if (force || !$('sAlert').dataset.init) { $('sAlert').dataset.init = 1; $('sAlert').checked = j.settings.alerts; sConf = j.settings.minConf; paintChips('#sConf', String(sConf)); }
-    $('sInfo').textContent = j.error ? j.error : !j.at ? 'Scanning the most traded markets…' : (j.scanned + ' markets scanned · ' + sRows.length + ' signals · updated ' + new Date(j.at).toLocaleTimeString() + (j.running ? ' · refreshing…' : ''));
-  } catch {}
-}
 async function loadForward() {
   try {
     const f = await (await fetch('/api/forward')).json();
